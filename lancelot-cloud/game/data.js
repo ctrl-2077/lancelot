@@ -29,6 +29,64 @@ const DATA = (() => {
     amulet: [[129, 0], [115, 6], [136, 0], [136, 4], [136, 1], [136, 5]],
     ring: [[115, 2], [115, 3], [128, 12], [115, 5], [128, 13], [136, 9]],
   };
+  // items.zip (16x16, packed 32 per row in items16.png): icon pools per family, [row, col, 'x']
+  const X = n => [Math.floor(n / 32), n % 32, 'x'];
+  const ICON16 = {
+    sword: [1, 3, 4, 5, 6, 7, 10, 11, 12, 14, 17, 19, 20],
+    dagger: [2, 8, 9, 15, 18, 122, 123],
+    hammer: [61, 62, 64, 65, 67, 68, 69, 71, 72, 73, 74, 75, 132],
+    staff: [127, 128, 129, 130, 131, 133, 134, 137, 138, 139, 141, 142, 143, 145, 146, 883, 884, 886, 895, 900],
+    bow: [147, 148, 149, 150, 151, 186, 187, 188, 189, 190, 191],
+    helm: [202, 203, 204, 206, 215, 216, 218, 219, 295, 296, 297, 298, 299, 300, 301, 878, 879],
+    armor: [221, 222, 224, 225, 226, 227, 228, 229, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 318, 319, 320, 875],
+    boots: [261, 262, 263, 264, 265, 267, 268, 269, 270, 271, 272, 276, 277, 278],
+    amulet: [166, 167, 168, 170, 867, 868, 888, 890],
+    ring: [535, 538, 548, 872, 873, 894],
+  };
+
+  // Special effects shared by sets and unique legendaries (engine hooks in heroDamage / hurtHero / killMob)
+  const FX = {
+    echo: { name: 'Écho', d: v => `${Math.round(v * 100)} % de chances qu'un coup critique frappe une seconde fois (50 % des dégâts).` },
+    execute: { name: 'Exécution', d: v => `+${Math.round(v * 100)} % de dégâts contre les ennemis sous 30 % de vie.` },
+    bossDmg: { name: 'Tueur de titans', d: v => `+${Math.round(v * 100)} % de dégâts contre les élites et les boss.` },
+    thorns: { name: 'Épines', d: v => `Renvoie ${Math.round(v * 100)} % des dégâts subis à l'attaquant.` },
+    firstStrike: { name: 'Premier sang', d: v => `Le premier coup contre chaque ennemi inflige ×${v} dégâts.` },
+    lastStand: { name: 'Dernier rempart', d: v => `Sous 35 % de vie : +${Math.round(v * 100)} % de dégâts et −25 % de dégâts subis.` },
+    siphon: { name: 'Siphon d\'âme', d: v => `Chaque ennemi vaincu rend ${Math.round(v * 100)} % de la vie max.` },
+    reap: { name: 'Moisson', d: v => `Les ennemis normaux sous ${Math.round(v * 100)} % de vie sont fauchés d'un coup.` },
+    rebirth: { name: 'Renaissance', d: () => `Un coup fatal vous laisse à 30 % de vie au lieu de vous tuer (une fois par minute).` },
+  };
+  const STATK = { dmg: 'Dégâts', critC: 'Chance critique', critD: 'Dégâts critiques', aspd: 'Vitesse d\'attaque', hpPct: 'Vie max', gold: 'Or trouvé', xp: 'Expérience', ls: 'Vol de vie', mf: 'Découverte', cdr: 'Recharge', regen: 'Régénération', dodge: 'Esquive', skillPow: 'Puissance des compétences', armorPct: 'Armure' };
+
+  // Item sets: one per region, dropped by that region's elites, bosses and crypt (épique or better)
+  const SETS = {
+    forest: { z: 0, name: 'Écorce de l\'Ancien', of: 'de l\'Ancien', icon: 230, b: [[2, { hpPct: 12, regen: 1.5 }], [4, {}, { siphon: 0.03 }], [6, { dmg: 20 }, { thorns: 0.25 }]] },
+    village: { z: 1, name: 'Butin de Grokk', of: 'du Pillard', icon: 169, b: [[2, { gold: 20 }], [4, { dmg: 15, aspd: 8 }], [6, {}, { firstStrike: 3 }]] },
+    dungeon: { z: 2, name: 'Linceul du Liche', of: 'du Liche', icon: 146, b: [[2, { cdr: 8 }], [4, { skillPow: 0.25 }], [6, {}, { echo: 0.25 }]] },
+    mountains: { z: 3, name: 'Peau du Wendigo', of: 'du Wendigo', icon: 218, b: [[2, { armorPct: 20 }], [4, { hpPct: 20 }], [6, {}, { lastStand: 0.4 }]] },
+    desert: { z: 4, name: 'Regard de Méduse', of: 'de la Gorgone', icon: 540, b: [[2, { critC: 5 }], [4, { critD: 40 }], [6, {}, { execute: 1.0 }]] },
+    swamp: { z: 5, name: 'Venin du Marais', of: 'des Tourbières', icon: 867, b: [[2, { ls: 3 }], [4, { regen: 4, hpPct: 10 }], [6, { ls: 4 }, { thorns: 0.4 }]] },
+    deadrealm: { z: 6, name: 'Faux de la Faucheuse', of: 'de la Faucheuse', icon: 111, b: [[2, { xp: 20 }], [4, { dodge: 8 }], [6, {}, { reap: 0.15 }]] },
+    castle: { z: 7, name: 'Couronne d\'Azgaroth', of: 'd\'Azgaroth', icon: 214, b: [[2, { dmg: 15 }], [4, {}, { bossDmg: 0.3 }], [6, { aspd: 25, critD: 60 }]] },
+    celestial: { z: 8, name: 'Ailes du Séraphin', of: 'du Séraphin', icon: 545, b: [[2, { mf: 30 }], [4, { hpPct: 15, dmg: 15 }], [6, {}, { rebirth: 1 }]] },
+  };
+  // Unique legendaries: fixed name, icon and power; minimum item level so they stay a goal
+  const UNIQUES = {
+    fendeciel: { name: 'Fendeciel', slot: 'weapon', fam: 'sword', icon: 13, min: 15, fx: { echo: 0.35 }, lore: 'On raconte qu\'elle a fendu un nuage d\'orage en deux.' },
+    aube: { name: 'Marteau de l\'Aube', slot: 'weapon', fam: 'hammer', icon: 63, min: 15, fx: { siphon: 0.04 }, st: { hpPct: 10 }, lore: 'Chaque coup sonne comme une cloche de matines.' },
+    merlin: { name: 'Bâton de Merlin', slot: 'weapon', fam: 'staff', icon: 144, min: 15, st: { skillPow: 0.4, cdr: 10 }, lore: 'L\'enchanteur l\'a oublié dans un chêne. Le chêne s\'en souvient.' },
+    artemis: { name: 'Arc d\'Artémis', slot: 'weapon', fam: 'bow', icon: 192, min: 15, fx: { firstStrike: 4 }, lore: 'La première flèche ne manque jamais son cœur.' },
+    vipere: { name: 'Croc de la Vipère', slot: 'weapon', fam: 'dagger', icon: 16, min: 15, fx: { execute: 1.5 }, lore: 'Le poison ne tue pas vite. Il tue sûrement.' },
+    lancelot: { name: 'Heaume de Lancelot', slot: 'helm', icon: 205, min: 30, fx: { rebirth: 1 }, lore: 'Le premier chevalier ne tombe jamais deux fois.' },
+    graal: { name: 'Cuirasse du Graal', slot: 'armor', icon: 223, min: 30, fx: { thorns: 0.5 }, lore: 'Qui la frappe se blesse de sa propre colère.' },
+    morgane: { name: 'Manteau de Morgane', slot: 'armor', icon: 876, min: 45, fx: { lastStand: 0.6 }, lore: 'La fée l\'a tissé de crépuscule et de rancune.' },
+    lieues: { name: 'Bottes de sept lieues', slot: 'boots', icon: 266, min: 20, st: { aspd: 20, dodge: 6 }, lore: 'Un pas, une vallée. Deux pas, un royaume.' },
+    dragon: { name: 'Cœur de dragon', slot: 'amulet', icon: 869, min: 35, fx: { bossDmg: 0.4 }, lore: 'Il bat encore, lentement, une fois par siècle.' },
+    dame: { name: 'Larme de la Dame du Lac', slot: 'amulet', icon: 870, min: 25, st: { regen: 6, hpPct: 15 }, lore: 'Une goutte du lac où dort Excalibur.' },
+    fee: { name: 'Anneau de Morgane', slot: 'ring', icon: 561, min: 50, fx: { reap: 0.15 }, lore: 'Il murmure le nom de ceux qui vont tomber.' },
+    arthur: { name: 'Sceau d\'Arthur', slot: 'ring', icon: 892, min: 20, st: { gold: 40, mf: 40 }, lore: 'Le roi scellait ses lois avec. Les marchands s\'inclinent encore.' },
+    azhul: { name: 'Œil d\'Azhul', slot: 'ring', icon: 559, min: 60, st: { critD: 80, critC: 4 }, lore: 'Arraché au dragon ancestral. Il voit les points faibles.' },
+  };
   const UI_ICONS = {
     str: [41, 0], def: [41, 7], vit: [41, 2], int: [41, 3], luk: [41, 11], atk: [41, 14], spd: [41, 10],
     star: [0, 11], gold: [10, 10], gem: [10, 0], key: [4, 7], potion: [17, 4], mf: [7, 7], bag: [0, 0],
@@ -146,6 +204,7 @@ const DATA = (() => {
   // sprite: {sheet:'monsters', r, c} (32rogues 32px) or {anim:'orc'} (Tiny RPG 100px frames)
   const M = (r, c) => ({ sheet: 'monsters', r, c });
   const R = (r, c) => ({ sheet: 'rogues', r, c });
+  const Q = (rpg, i, big) => (big ? { rpg, i, big } : { rpg, i }); // 48x48 RPG sheets (orcs, undead, dinos, dragons)
   const MONSTERS = {
     rat: { name: 'Rat géant', s: M(6, 11), hp: 0.8, atk: 0.8, lore: 'Gras de grain volé, il ronge même les racines des chênes millénaires.' },
     bat: { name: 'Chauve-souris', s: M(6, 6), hp: 0.7, atk: 0.9, lore: 'Elle chasse au crépuscule et suit l\'odeur du sang frais.' },
@@ -218,7 +277,41 @@ const DATA = (() => {
     dragonling: { name: 'Dragon d\'éther', s: M(8, 2), hp: 1.9, atk: 1.4, lore: 'Né d\'une étoile mourante.' },
     seraph: { name: 'Séraphin déchu', s: M(11, 0), hp: 1, atk: 1, lore: 'Le premier des anges, le dernier rempart avant l\'Ascension.' },
 
-    worldboss: { name: 'Azhul, Dragon ancestral', s: M(8, 2), hp: 1, atk: 1, lore: 'Il se réveille à intervalles réguliers pour brûler un royaume. Tous les héros s\'unissent alors.' },
+    // -------- additional bestiary (Orcs, undead NPCs, AnthroDinos, DragonClan packs)
+    raptor: { name: 'Raptor d\'ombre', s: Q('dinos', 5), hp: 0.9, atk: 1.2, lore: 'Il chasse en silence entre les racines, plus vite qu\'un cheval au galop.' },
+    fernsaur: { name: 'Saurien des fougères', s: Q('dinos', 3), hp: 1.1, atk: 0.9, lore: 'Herbivore placide… jusqu\'à ce qu\'on piétine ses œufs.' },
+    orcgrunt: { name: 'Orc maraudeur', s: Q('orcs', 0), hp: 1.2, atk: 1.0, lore: 'Simple soldat de Grokk, il pille d\'abord et réfléchit rarement.' },
+    orcraider: { name: 'Pillard encapuchonné', s: Q('orcs', 1), hp: 1.0, atk: 1.2, lore: 'Il met le feu aux granges avant que l\'alarme ne sonne.' },
+    orcling: { name: 'Orquelet', s: Q('orcs', 4), hp: 0.8, atk: 1.0, lore: 'Trop jeune pour la guerre, assez vieux pour mordre.' },
+    orcshaman: { name: 'Chaman tribal', s: Q('orcs', 7), hp: 0.9, atk: 1.3, lore: 'Il lit l\'avenir dans les cendres des maisons brûlées.' },
+    orclieutenant: { name: 'Lieutenant de Grokk', s: Q('orcs', 2), hp: 1.7, atk: 1.2, lore: 'Un œil de fer, une armure volée à un chevalier, et aucune pitié.' },
+    boneknight: { name: 'Chevalier d\'os', s: Q('undead', 0), hp: 1.3, atk: 1.0, lore: 'Son armure tient encore debout ; ce qu\'il y a dedans, à peine.' },
+    bonewalker: { name: 'Ossuaire ambulant', s: Q('undead', 5), hp: 0.9, atk: 1.0, lore: 'Assemblé à la hâte avec les os de trois défunts.' },
+    acolyte: { name: 'Acolyte du Liche', s: Q('undead', 2), hp: 1.0, atk: 1.3, lore: 'Il récite les incantations que son maître a oubliées.' },
+    peakorc: { name: 'Orc des cimes', s: Q('orcs', 3), hp: 1.3, atk: 1.1, lore: 'Ses cornes de bélier sont des trophées, pas un casque.' },
+    frostdrake: { name: 'Drakonide de givre', s: Q('dragons', 0), hp: 1.2, atk: 1.2, lore: 'Né sous la glace, il respire un brouillard qui fige les lames.' },
+    draugr: { name: 'Draugr', s: Q('undead', 4), hp: 1.2, atk: 1.2, lore: 'Guerrier enseveli sous la neige, réveillé par le froid du Wendigo.' },
+    trike: { name: 'Tricératops cuirassé', s: Q('dinos', 2), hp: 1.6, atk: 1.0, lore: 'Trois cornes, une carapace, aucune envie de reculer.' },
+    lizardlord: { name: 'Seigneur lézard', s: Q('dinos', 0), hp: 1.2, atk: 1.2, lore: 'Il porte la cape des rois qui régnaient avant le sable.' },
+    ankylo: { name: 'Ankylo des dunes', s: Q('dinos', 1), hp: 1.6, atk: 0.9, lore: 'Sa queue-massue fend les rochers comme du pain sec.' },
+    sauropriest: { name: 'Prêtre sauropode', s: Q('dinos', 7), hp: 1.0, atk: 1.3, lore: 'Gardien des rites solaires du temple enseveli.' },
+    bogdrake: { name: 'Dragonnet des tourbières', s: Q('dragons', 1), hp: 1.0, atk: 1.1, lore: 'Il se cache sous sa capuche de mousse et attend les imprudents.' },
+    spitter: { name: 'Dilopho cracheur', s: Q('dinos', 6), hp: 1.0, atk: 1.3, lore: 'Sa collerette se déploie juste avant le jet d\'acide.' },
+    pteron: { name: 'Ptérodon', s: Q('dinos', 4), hp: 0.9, atk: 1.2, lore: 'Il fond sur sa proie depuis la brume des marais.' },
+    phantom: { name: 'Fantôme errant', s: Q('undead', 3), hp: 0.9, atk: 1.3, lore: 'Une âme perdue qui cherche encore la sortie.' },
+    sackhead: { name: 'Épouvantail maudit', s: Q('undead', 1), hp: 1.2, atk: 1.1, lore: 'Sous le sac, il n\'y a plus de visage. Seulement la faim.' },
+    vampire: { name: 'Comte vampire', s: Q('undead', 7), hp: 1.3, atk: 1.3, lore: 'Il reçoit ses invités au crépuscule. Ils ne repartent jamais.' },
+    blackdrake: { name: 'Drakonide noir', s: Q('dragons', 4), hp: 1.3, atk: 1.3, lore: 'Garde personnel d\'Azgaroth, forgé dans la suie des fosses.' },
+    ashwyvern: { name: 'Wyverne de cendre', s: Q('dragons', 5), hp: 1.2, atk: 1.3, lore: 'Ses ailes soulèvent des tempêtes de braises.' },
+    darklord: { name: 'Seigneur des ténèbres', s: Q('undead', 6), hp: 1.9, atk: 1.4, lore: 'Il a vendu sa couronne au démon et gardé la colère.' },
+    warlord: { name: 'Seigneur de guerre orc', s: Q('orcs', 6), hp: 1.4, atk: 1.2, lore: 'Mercenaire au service du château, payé en âmes.' },
+    azuredrake: { name: 'Dragon d\'azur', s: Q('dragons', 7), hp: 1.2, atk: 1.3, lore: 'Il nage entre les nuages comme un poisson dans l\'eau.' },
+    duskdrake: { name: 'Drakonide crépusculaire', s: Q('dragons', 3), hp: 1.3, atk: 1.2, lore: 'Sentinelle des marches célestes, entre jour et nuit.' },
+    ironwyrm: { name: 'Wyrm de fer', s: Q('dragons', 6), hp: 1.4, atk: 1.3, lore: 'Ses écailles ont été forgées par les dieux eux-mêmes.' },
+    dragonking: { name: 'Roi dragon écarlate', s: Q('dragons', 2), hp: 2.0, atk: 1.4, lore: 'Héritier d\'Azhul, il garde la route du ciel couronne sur la tête.' },
+    orcbrute: { name: 'Orc écorcheur', s: Q('orcs', 5), hp: 1.3, atk: 1.2, lore: 'Il collectionne les casques de ses victimes.' },
+
+    worldboss: { name: 'Azhul, Dragon ancestral', s: Q('dragons', 2, 2.2), hp: 1, atk: 1, lore: 'Il se réveille à intervalles réguliers pour brûler un royaume. Tous les héros s\'unissent alors.' },
   };
 
   // ---------------------------------------------------------------- zones
@@ -226,57 +319,57 @@ const DATA = (() => {
   const ZONES = [
     {
       id: 'forest', name: 'Forêt ancienne', icon: [1, 15], mat: { name: 'Mousse ancienne', icon: [15, 4] },
-      mobs: ['rat', 'bat', 'slime', 'spiderling', 'wolf', 'spirit'], elite: 'myconid', boss: 'broodmother',
+      mobs: ['rat', 'bat', 'slime', 'spiderling', 'wolf', 'spirit', 'raptor', 'fernsaur'], elite: 'myconid', boss: 'broodmother',
       bossMech: ['poison', 'enrage'], lore: 'Une forêt plus vieille que les royaumes. Depuis que la Mère-Araignée s\'y est éveillée, plus aucun oiseau n\'y chante.',
       scene: { sky: ['#13261f', '#2f5a41', '#7fae7a'], ground: '#2b4a2a', floor: [14, 1, 3], outdoor: true, trees: ['tree1', 'tree2'], bushes: ['bush1', 'bush3'], decor: [[25, 2], [25, 1], [20, 0], [20, 1], [19, 13]], tint: 'rgba(20,50,30,.25)', particles: 'firefly', clouds: true },
     },
     {
       id: 'village', name: 'Village abandonné', icon: [2, 0], mat: { name: 'Lingot terni', icon: [13, 8] },
-      mobs: ['goblin', 'gobarcher', 'kobold', 'bandit', 'zombie'], elite: 'brute', boss: 'grokk',
+      mobs: ['goblin', 'gobarcher', 'kobold', 'bandit', 'zombie', 'orcgrunt', 'orcraider', 'orcling', 'orcshaman', 'brute'], elite: 'orclieutenant', boss: 'grokk',
       bossMech: ['heavy', 'enrage'], lore: 'Les orcs de Grokk ont incendié les granges. Seules les fumées et les morts y vivent encore.',
-      scene: { sky: ['#221726', '#6b3a3f', '#e28a55'], ground: '#4a3527', floor: [8, 4, 6], outdoor: true, houses: ['black_house1', 'red_house2', 'black_tower', 'red_house1'], bushes: ['bush2'], decor: [[17, 4], [19, 7], [21, 0], [17, 6], [19, 8]], tint: 'rgba(80,30,20,.18)', particles: 'ember', clouds: true },
+      scene: { sky: ['#221726', '#6b3a3f', '#e28a55'], ground: '#4a3527', floor: [8, 4, 6], outdoor: true, houses: ['black_house1', 'red_house2', 'black_tower', 'red_house1'], bushes: ['bush2'], decor: [[17, 4], [21, 0], [17, 6], [17, 2], [21, 1]], tint: 'rgba(80,30,20,.18)', particles: 'ember', clouds: true },
     },
     {
       id: 'dungeon', name: 'Donjon maudit', icon: [1, 7], mat: { name: 'Os maudit', icon: [13, 13] },
-      mobs: ['skeleton', 'skelarcher', 'ghoul', 'cultist', 'rat'], elite: 'deathknight', boss: 'lich',
+      mobs: ['skeleton', 'skelarcher', 'ghoul', 'cultist', 'rat', 'boneknight', 'bonewalker', 'acolyte'], elite: 'deathknight', boss: 'lich',
       bossMech: ['boneshield', 'drain'], lore: 'Sous la colline, les couloirs du Liche s\'étendent sans fin. Les torches y brûlent sans que personne ne les allume.',
-      scene: { wall: [2, 1], wall2: [2, 2], ground: '#1c1a22', floor: [9, 1, 3], outdoor: false, torches: true, decor: [[17, 0], [17, 2], [21, 1], [5, 1], [17, 4]], tint: 'rgba(10,8,20,.35)', particles: 'dust' },
+      scene: { wall: [2, 1], wall2: [2, 2], ground: '#1c1a22', floor: [9, 1, 3], outdoor: false, torches: true, decor: [[17, 0], [17, 2], [21, 1], [17, 4]], tint: 'rgba(10,8,20,.35)', particles: 'dust' },
     },
     {
       id: 'mountains', name: 'Montagnes gelées', icon: [1, 2], mat: { name: 'Cristal de givre', icon: [13, 3] },
-      mobs: ['ettin', 'golem', 'harpy', 'barbarian', 'wolf', 'troll'], elite: 'ettin2', boss: 'wendigo',
+      mobs: ['ettin', 'golem', 'harpy', 'barbarian', 'wolf', 'troll', 'peakorc', 'frostdrake', 'draugr', 'trike'], elite: 'ettin2', boss: 'wendigo',
       bossMech: ['frost', 'regen'], lore: 'Le col du Nord est pris dans une tempête qui ne s\'arrête jamais. Quelque chose d\'affamé y rôde.',
       scene: { sky: ['#0f1a2e', '#3d5a85', '#b8d3ef'], ground: '#9fb6cf', floor: [12, 1, 3], outdoor: true, peaks: '#5c7699', rocks: ['rock1', 'rock2'], decor: [[18, 0], [18, 1], [25, 3], [25, 2]], tint: 'rgba(160,200,255,.12)', particles: 'snow', clouds: true, frost: true },
     },
     {
       id: 'desert', name: 'Désert oublié', icon: [1, 5], mat: { name: 'Ambre solaire', icon: [10, 3] },
-      mobs: ['ant', 'centipede', 'lizard', 'basilisk', 'naga'], elite: 'manticore', boss: 'medusa',
+      mobs: ['ant', 'centipede', 'lizard', 'basilisk', 'naga', 'lizardlord', 'ankylo', 'sauropriest'], elite: 'manticore', boss: 'medusa',
       bossMech: ['petrify', 'poison'], lore: 'Un empire entier dort sous les dunes. Ses statues regardent encore vers le palais de la Gorgone.',
       scene: { sky: ['#5a2f1f', '#d97a3c', '#ffd58a'], ground: '#c99a5b', floor: [8, 4, 6], outdoor: true, dunes: '#b9824a', rocks: ['rock3', 'rock4'], decor: [[18, 0], [21, 0], [19, 2], [21, 1]], tint: 'rgba(255,170,80,.08)', particles: 'sand' },
     },
     {
       id: 'swamp', name: 'Marais toxiques', icon: [1, 3], mat: { name: 'Spore vénéneuse', icon: [15, 8] },
-      mobs: ['bigslime', 'lamprey', 'worm', 'hag', 'cockatrice', 'myconid'], elite: 'slimebody', boss: 'abomination',
+      mobs: ['bigslime', 'lamprey', 'worm', 'hag', 'cockatrice', 'myconid', 'bogdrake', 'spitter', 'pteron'], elite: 'slimebody', boss: 'abomination',
       bossMech: ['lifesteal', 'poison'], lore: 'Les eaux ont viré au vert le jour où l\'Abomination est née. Les brumes empoisonnent jusqu\'aux souvenirs.',
       scene: { sky: ['#0b140e', '#1f3a24', '#4b6b3a'], ground: '#1d2e1c', floor: [7, 4, 6], outdoor: true, trees: ['tree3', 'tree4'], bubbles: true, decor: [[22, 2], [22, 3], [20, 1], [20, 0], [25, 0]], tint: 'rgba(60,120,40,.2)', particles: 'bubble', fog: true },
     },
     {
       id: 'deadrealm', name: 'Royaume des morts', icon: [53, 13], mat: { name: 'Essence spectrale', icon: [14, 0] },
-      mobs: ['banshee', 'wraith', 'monk', 'ghoul2', 'skeleton', 'zombie'], elite: 'cardinal', boss: 'reaper',
+      mobs: ['banshee', 'wraith', 'monk', 'ghoul2', 'skeleton', 'zombie', 'phantom', 'sackhead', 'vampire'], elite: 'cardinal', boss: 'reaper',
       bossMech: ['execute', 'drain'], lore: 'La frontière entre les vivants et les morts s\'est effacée. Ici, la Faucheuse moissonne les âmes errantes.',
-      scene: { sky: ['#07060d', '#1d1830', '#4a3e66'], ground: '#1a1622', floor: [10, 4, 6], outdoor: true, decor: [[23, 0], [23, 3], [21, 0], [21, 1], [23, 4], [15, 1]], tint: 'rgba(60,40,120,.22)', particles: 'wisp', fog: true, moon: true },
+      scene: { sky: ['#07060d', '#1d1830', '#4a3e66'], ground: '#1a1622', floor: [10, 4, 6], outdoor: true, decor: [[23, 0], [23, 3], [21, 0], [21, 1], [23, 4]], tint: 'rgba(60,40,120,.22)', particles: 'wisp', fog: true, moon: true },
     },
     {
       id: 'castle', name: 'Château démoniaque', icon: [2, 3], mat: { name: 'Cendre infernale', icon: [12, 14] },
-      mobs: ['imp', 'minotaur', 'drake', 'writhing', 'lycan', 'cultist'], elite: 'horror', boss: 'azgaroth',
+      mobs: ['imp', 'minotaur', 'drake', 'writhing', 'lycan', 'cultist', 'blackdrake', 'ashwyvern', 'warlord', 'orcbrute', 'horror'], elite: 'darklord', boss: 'azgaroth',
       bossMech: ['burn', 'enrage'], lore: 'Forteresse taillée dans la roche volcanique. Les flammes y obéissent à Azgaroth.',
-      scene: { wall: [3, 1], wall2: [4, 1], ground: '#2a0f10', floor: [11, 1, 3], outdoor: false, braziers: true, decor: [[16, 14], [17, 4], [21, 0], [16, 13]], tint: 'rgba(160,20,10,.22)', particles: 'ember' },
+      scene: { wall: [3, 1], wall2: [4, 1], ground: '#2a0f10', floor: [11, 1, 3], outdoor: false, braziers: true, decor: [[16, 14], [17, 4], [21, 0]], tint: 'rgba(160,20,10,.22)', particles: 'ember' },
     },
     {
       id: 'celestial', name: 'Dimension céleste', icon: [11, 9], mat: { name: 'Poussière d\'étoile', icon: [10, 9] },
-      mobs: ['angel', 'centaur', 'harpy2', 'spirit2', 'writhingh'], elite: 'dragonling', boss: 'seraph',
+      mobs: ['angel', 'centaur', 'harpy2', 'spirit2', 'writhingh', 'dragonling', 'azuredrake', 'duskdrake', 'ironwyrm'], elite: 'dragonking', boss: 'seraph',
       bossMech: ['breath', 'boneshield', 'enrage'], lore: 'Au-delà des nuages, un royaume de lumière froide. Le Séraphin déchu y attend celui qui osera l\'Ascension.',
-      scene: { sky: ['#0d0a2b', '#3a2a7a', '#d0a8ff'], ground: '#5a4fa0', floor: [13, 1, 3], outdoor: true, stars: true, clouds: true, cloudFloor: true, decor: [[16, 14]], tint: 'rgba(200,170,255,.10)', particles: 'star' },
+      scene: { sky: ['#0d0a2b', '#3a2a7a', '#d0a8ff'], ground: '#5a4fa0', floor: [13, 1, 3], outdoor: true, stars: true, clouds: true, cloudFloor: true, decor: [], tint: 'rgba(200,170,255,.10)', particles: 'star' },
     },
   ];
 
@@ -427,6 +520,6 @@ const DATA = (() => {
     ascension: { test: s => s.maxG > 40 || s.ascensions > 0, hint: 'Vaincre le Wendigo' },
   };
 
-  return { TRAINING, RARITIES, SLOTS, ICONS, UI_ICONS, BASES, PREFIX, SUFFIX, AFFIXES, STATS, CLASSES, MONSTERS, ZONES, BOSS_MECH, ELITE_AFFIX, BAL, SHOP, TALENTS, QUESTS, ACH, UNLOCKS, pct };
+  return { TRAINING, RARITIES, SLOTS, ICONS, ICON16, X, FX, STATK, SETS, UNIQUES, UI_ICONS, BASES, PREFIX, SUFFIX, AFFIXES, STATS, CLASSES, MONSTERS, ZONES, BOSS_MECH, ELITE_AFFIX, BAL, SHOP, TALENTS, QUESTS, ACH, UNLOCKS, pct };
 })();
 if (typeof module !== 'undefined') module.exports = DATA;

@@ -17,7 +17,7 @@ function analyze(save) {
     snapshot: {
       cls: S.cls, level: S.level, bestG: S.bestG,
       atk: D.atk, maxHp: D.maxHp, armor: D.armor, critC: D.critC, critD: D.critD, aspd: D.aspd,
-      ls: D.ls, dodge: D.dodge, skillPow: D.skillPow, cdr: D.cdr, regen: D.regen,
+      ls: D.ls, dodge: D.dodge, skillPow: D.skillPow, cdr: D.cdr, regen: D.regen, fx: D.fx || {},
       skills: cls.skills.map(sk => ({ id: sk.id, r: S.skills[sk.id] || 0 })), passive: S.passive || 0,
       gear: Object.entries(S.equip).filter(([, it]) => it).map(([slot, it]) => ({ slot, icon: it.icon, r: it.rarity, up: it.up, name: String(it.name).slice(0, 60) })),
     },
@@ -29,7 +29,9 @@ function damageCeiling(snap, sec) {
   if (!snap) return 0;
   const crit = Math.min(1, snap.critC / 100);
   const dps = snap.atk * snap.aspd * (1 + crit * (snap.critD / 100 - 1));
-  return dps * sec * (2 + snap.skillPow * 2.5) * 1.5;
+  const fx = snap.fx || {}; // set / unique effects that raise boss damage
+  const fxMult = (1 + (fx.bossDmg || 0)) * (1 + (fx.echo || 0) * 0.5) * (1 + (fx.execute || 0) * 0.35) * (1 + (fx.lastStand || 0) * 0.5) * (1 + (fx.thorns || 0) * 0.3);
+  return dps * sec * (2 + snap.skillPow * 2.5) * 1.5 * fxMult;
 }
 
 function soulsSpent(talents) {
@@ -75,6 +77,8 @@ function validate(save, prev, ctx) {
     if (it.q !== undefined && (!num(it.q) || it.q > 1.081 || it.q < 0.919)) { R.push('Qualité d\'objet invalide.'); break; }
     if (!DATA.SLOTS.some(s => s.id === it.slot)) { R.push('Emplacement d\'objet invalide.'); break; }
     if (!Array.isArray(it.affixes) || it.affixes.length !== rar.affixes) { R.push('Nombre de bonus d\'objet invalide.'); break; }
+    if (it.set !== undefined && (!DATA.SETS[it.set] || it.rarity < 3)) { R.push('Pièce d\'ensemble invalide.'); break; }
+    if (it.uniq !== undefined) { const U = DATA.UNIQUES[it.uniq]; if (!U || U.slot !== it.slot || it.rarity < 4 || it.ilvl < U.min) { R.push('Objet unique invalide.'); break; } }
     const seen = new Set();
     for (const a of it.affixes) {
       const A = DATA.AFFIXES[a.k];
