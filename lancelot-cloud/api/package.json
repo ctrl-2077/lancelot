@@ -1,0 +1,8 @@
+{
+  "name": "lancelot-cloud",
+  "version": "1.0.0",
+  "private": true,
+  "description": "API en ligne de Lancelot (Vercel + Upstash Redis) : comptes, sauvegardes, classements, saisons, arène, boss mondial.",
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node test/api.test.js", "admin": "node admin.js" }
+}
