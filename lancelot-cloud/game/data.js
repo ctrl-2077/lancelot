@@ -506,6 +506,30 @@ const DATA = (() => {
     { id: 'w5', name: 'Tueur de dragons', desc: 'Affronter 5 fois le boss mondial', t: 'worldboss', n: 5, bonus: { dmg: 5 } },
     { id: 'g1m', name: 'Trésorier', desc: 'Amasser 1 million d\'or au total', t: 'goldTotal', n: 1e6, bonus: { gold: 10 } },
     { id: 'best', name: 'Érudit', desc: 'Découvrir 30 monstres du bestiaire', t: 'bestiary', n: 30, bonus: { xp: 10 } },
+    // v1.2 — achievements for the v1.1 systems
+    { id: 'tw10', name: 'Premières marches', desc: 'Atteindre l\'étage 10 de la Tour', t: 'tower', n: 10, bonus: { dmg: 2 } },
+    { id: 'tw25', name: 'Vertige', desc: 'Atteindre l\'étage 25 de la Tour', t: 'tower', n: 25, bonus: { hp: 3 } },
+    { id: 'tw50', name: 'Au-dessus des nuages', desc: 'Atteindre l\'étage 50 de la Tour', t: 'tower', n: 50, bonus: { dmg: 5 } },
+    { id: 'tw100', name: 'Sommet du monde', desc: 'Atteindre l\'étage 100 de la Tour', t: 'tower', n: 100, bonus: { critD: 15 } },
+    { id: 'pet1', name: 'Premier compagnon', desc: 'Faire éclore un familier', t: 'pets', n: 1, bonus: { xp: 3 } },
+    { id: 'pet5', name: 'Ménagerie', desc: 'Posséder 5 familiers', t: 'pets', n: 5, bonus: { gold: 5 } },
+    { id: 'pet9', name: 'Arche de Lancelot', desc: 'Posséder les 9 familiers', t: 'pets', n: 9, bonus: { mf: 15 } },
+    { id: 'petmax', name: 'Dresseur accompli', desc: 'Un familier au niveau 30', t: 'petMax', n: 30, bonus: { dmg: 4 } },
+    { id: 'ct10', name: 'Homme de parole', desc: 'Remplir 10 contrats', t: 'contracts', n: 10, bonus: { gold: 4 } },
+    { id: 'ct50', name: 'Mercenaire réputé', desc: 'Remplir 50 contrats', t: 'contracts', n: 50, bonus: { gold: 8 } },
+    { id: 'lg7', name: 'Assidu', desc: 'Se connecter 7 jours', t: 'loginTotal', n: 7, bonus: { xp: 4 } },
+    { id: 'lg30', name: 'Pilier du royaume', desc: 'Se connecter 30 jours', t: 'loginTotal', n: 30, bonus: { xp: 8 } },
+    { id: 'ex10', name: 'Intendant', desc: 'Terminer 10 expéditions', t: 'expeds', n: 10, bonus: { mf: 6 } },
+    { id: 'ex50', name: 'Maître des routes', desc: 'Terminer 50 expéditions', t: 'expeds', n: 50, bonus: { mf: 12 } },
+    { id: 'ms50', name: 'Disciple', desc: '50 rangs de maîtrise', t: 'mastery', n: 50, bonus: { dmg: 3 } },
+    { id: 'ms200', name: 'Grand maître', desc: '200 rangs de maîtrise', t: 'mastery', n: 200, bonus: { dmg: 6 } },
+    { id: 'ult', name: 'Ultime', desc: 'Apprendre un nœud ultime de maîtrise', t: 'ultimates', n: 1, bonus: { critD: 8 } },
+    { id: 'uq1', name: 'Relique', desc: 'Trouver un légendaire unique', t: 'uniques', n: 1, bonus: { mf: 5 } },
+    { id: 'uq14', name: 'Trésor de Camelot', desc: 'Trouver les 14 légendaires uniques', t: 'uniques', n: 14, bonus: { dmg: 10 } },
+    { id: 'set1', name: 'Panoplie', desc: 'Compléter un ensemble', t: 'setsDone', n: 1, bonus: { hp: 5 } },
+    { id: 'bty1', name: 'Chasseur de primes', desc: 'Encaisser une prime', t: 'bounties', n: 1, bonus: { gold: 3 } },
+    { id: 'bty10', name: 'Tête mise à prix', desc: 'Encaisser 10 primes', t: 'bounties', n: 10, bonus: { gold: 6 } },
+    { id: 'mid1', name: 'Touché par Midas', desc: 'Toucher un jackpot de Midas', t: 'midas', n: 1, bonus: { gold: 5 } },
   ];
 
   // Feature unlocks (progressive disclosure)
@@ -663,7 +687,47 @@ const DATA = (() => {
   ];
   // Avatars: classes always; a monster after 25 victories; every pet owned
   const AVATAR_KILLS = 25;
+
+  // ================================================================== v1.2 — changelog, cosmetic shop
+  const CHANGELOG = [
+    { v: '1.2.0', date: 'décembre 2026', items: [
+      'Mise à jour automatique : le jeu se met à jour tout seul au lancement.',
+      'Guide du héros complet : comment obtenir chaque ressource, chaque système expliqué.',
+      'Boutique cosmétique : cadres, avatars de boss et insignes contre des gemmes (onglet Boutique).',
+      '23 nouveaux succès : Tour, familiers, contrats, expéditions, maîtrise, reliques, primes.',
+      'Statistiques avancées : or et XP par heure, puissance, sources de dégâts (Profil → Statistiques).',
+      'Notifications Windows : expédition terminée, nouveau jour, contrats remplis, demande d\'ami.',
+      'Raccourcis clavier pour tous les onglets, la Tour et le chat (voir le guide).',
+      'Ce journal des nouveautés, affiché à chaque nouvelle version.'] },
+    { v: '1.1.1', date: 'décembre 2026', items: ['Guide sans barre de défilement, réglages sans barre horizontale, barres stylisées.', 'Icônes d\'équipement recadrées, onglets « Pouvoirs » et « Rangs » lisibles en entier.'] },
+    { v: '1.1.0', date: 'décembre 2026', items: ['Arbre de maîtrise, contrats du jour, connexion quotidienne, Tour infinie classée.', 'Familiers et expéditions (Ménagerie), région maudite de la semaine, primes.', 'Profil personnalisable, amis, chat du royaume, nouveaux réglages.'] },
+  ];
+  const GAME_VERSION = CHANGELOG[0].v;
+  // Cosmetic shop (gems). Frames/badges reference images cut from the Pixel UI pack.
+  const COSMETICS = [
+    { id: 'fr:emerald', kind: 'frame', ref: 'emerald', price: 120 }, { id: 'fr:amber', kind: 'frame', ref: 'amber', price: 120 },
+    { id: 'fr:sky', kind: 'frame', ref: 'sky', price: 150 }, { id: 'fr:violet', kind: 'frame', ref: 'violet', price: 150 },
+    { id: 'fr:royal', kind: 'frame', ref: 'royal', price: 250 }, { id: 'fr:abyss', kind: 'frame', ref: 'abyss', price: 250 },
+    { id: 'fr:gold', kind: 'frame', ref: 'gold', price: 400 }, { id: 'fr:prism', kind: 'frame', ref: 'prism', price: 600 },
+    { id: 'bd:ored', kind: 'badge', ref: 'ored', price: 100 }, { id: 'bd:ogreen', kind: 'badge', ref: 'ogreen', price: 100 },
+    { id: 'bd:oblue', kind: 'badge', ref: 'oblue', price: 100 }, { id: 'bd:ogrey', kind: 'badge', ref: 'ogrey', price: 100 },
+  ].concat(ZONES.map(z => ({ id: 'av:' + z.boss, kind: 'avatar', ref: 'm:' + z.boss, price: 150 })), [{ id: 'av:worldboss', kind: 'avatar', ref: 'm:worldboss', price: 400 }]);
+  const owns = (s, id) => !!((s.cosmetics || {})[id]);
+  FRAMES.push(
+    { id: 'emerald', name: 'Émeraude', img: 'fr_emerald', test: s => owns(s, 'fr:emerald'), hint: 'Boutique · 120 gemmes' },
+    { id: 'amber', name: 'Ambre', img: 'fr_amber', test: s => owns(s, 'fr:amber'), hint: 'Boutique · 120 gemmes' },
+    { id: 'sky', name: 'Ciel', img: 'fr_sky', test: s => owns(s, 'fr:sky'), hint: 'Boutique · 150 gemmes' },
+    { id: 'violet', name: 'Améthyste', img: 'fr_violet', test: s => owns(s, 'fr:violet'), hint: 'Boutique · 150 gemmes' },
+    { id: 'royal', name: 'Royal', img: 'fr_royal', test: s => owns(s, 'fr:royal'), hint: 'Boutique · 250 gemmes' },
+    { id: 'abyss', name: 'Abysse', img: 'fr_abyss', test: s => owns(s, 'fr:abyss'), hint: 'Boutique · 250 gemmes' },
+    { id: 'gold', name: 'Or de Camelot', css: 'gold', test: s => owns(s, 'fr:gold'), hint: 'Boutique · 400 gemmes' },
+    { id: 'prism', name: 'Prisme', css: 'prism', test: s => owns(s, 'fr:prism'), hint: 'Boutique · 600 gemmes' });
+  BADGES.push(
+    { id: 'ored', name: 'Blason rouge', img: 'bd_ored', test: s => owns(s, 'bd:ored'), hint: 'Boutique · 100 gemmes' },
+    { id: 'ogreen', name: 'Blason vert', img: 'bd_ogreen', test: s => owns(s, 'bd:ogreen'), hint: 'Boutique · 100 gemmes' },
+    { id: 'oblue', name: 'Blason bleu', img: 'bd_oblue', test: s => owns(s, 'bd:oblue'), hint: 'Boutique · 100 gemmes' },
+    { id: 'ogrey', name: 'Blason d\'acier', img: 'bd_ogrey', test: s => owns(s, 'bd:ogrey'), hint: 'Boutique · 100 gemmes' });
   return { TRAINING, RARITIES, SLOTS, ICONS, ICON16, X, FX, STATK, SETS, UNIQUES, UI_ICONS, BASES, PREFIX, SUFFIX, AFFIXES, STATS, CLASSES, MONSTERS, ZONES, BOSS_MECH, ELITE_AFFIX, BAL, SHOP, TALENTS, QUESTS, ACH, UNLOCKS, pct,
-    MASTERY_BR, MASTERY, masteryCost, CONTRACTS, LOGIN, TOWER, PETS, PET_MAX, petValue, petFeedCost, EXPED, WEEKLY, BOUNTY, FRAMES, BADGES, TITLES, AVATAR_KILLS, setsDone };
+    MASTERY_BR, MASTERY, masteryCost, CONTRACTS, LOGIN, TOWER, PETS, PET_MAX, petValue, petFeedCost, EXPED, WEEKLY, BOUNTY, FRAMES, BADGES, TITLES, AVATAR_KILLS, setsDone, CHANGELOG, GAME_VERSION, COSMETICS };
 })();
 if (typeof module !== 'undefined') module.exports = DATA;

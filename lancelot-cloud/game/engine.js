@@ -62,7 +62,7 @@ const Engine = (() => {
       mastery: {}, pets: { owned: {}, active: null }, eggs: 0, eggZones: {},
       daily: { day: '', list: [], chest: false }, login: { last: '', streak: 0, claimed: true, total: 0 },
       tower: { best: 0, season: '', sbest: 0 }, exped: { day: '', missions: [], slots: [] },
-      profile: { avatar: 'c:' + cls, frame: 'basic', badge: '', title: 'novice', bio: '' },
+      profile: { avatar: 'c:' + cls, frame: 'basic', badge: '', title: 'novice', bio: '' }, cosmetics: {}, seenVersion: '', hist: [],
     };
   }
 
@@ -343,7 +343,7 @@ const Engine = (() => {
   }
   function gainXp(v, raw) {
     if (!raw) v *= (1 + Dd.xpPct / 100) * (boostActive('xp') ? 2 : 1);
-    S.xp += v;
+    S.xp += v; S.stats.xpTotal = (S.stats.xpTotal || 0) + v;
     let ups = 0;
     while (S.xp >= BAL.xpNeed(S.level)) { S.xp -= BAL.xpNeed(S.level); S.level++; S.statPts += BAL.statPointsPerLevel; S.skillPts += 1; ups++; }
     if (ups) {
@@ -523,7 +523,7 @@ const Engine = (() => {
     if (C.mode === 'worldboss') { finishWorldBoss(true); return; }
     if (Dd.fx.siphon) healHero(Dd.maxHp * Dd.fx.siphon, true);
     let gold = gainGold(mob.gold * (mob.cursed ? D.WEEKLY.loot : 1) * (mob.bounty ? D.BOUNTY.gold : 1)), xp = gainXp(mob.xp);
-    if (Dd.fx.midas && Math.random() < Dd.fx.midas) { const j = gainGold(mob.gold * 50); gold += j; emit('midas', { gold: j }); }
+    if (Dd.fx.midas && Math.random() < Dd.fx.midas) { const j = gainGold(mob.gold * 50); gold += j; S.stats.midas = (S.stats.midas || 0) + 1; emit('midas', { gold: j }); }
     const drops = [];
     let mats = 0;
     const z = mob.z;
@@ -932,6 +932,7 @@ const Engine = (() => {
     const av = Object.keys(CLASSES).map(c => 'c:' + c);
     for (const id in s.bestiary || {}) if (s.bestiary[id] >= D.AVATAR_KILLS && MONSTERS[id]) av.push('m:' + id);
     for (const id in (s.pets || {}).owned || {}) av.push('p:' + id);
+    for (const id in s.cosmetics || {}) if (id.startsWith('av:') && !av.includes('m:' + id.slice(3))) av.push('m:' + id.slice(3));
     return { avatars: av, frames: D.FRAMES.filter(f => f.test(s)).map(f => f.id), badges: D.BADGES.filter(b => b.test(s)).map(b => b.id), titles: D.TITLES.filter(t => t.test(s)).map(t => t.id) };
   }
   function setProfile(k, v) {
@@ -942,6 +943,21 @@ const Engine = (() => {
     if (k === 'title' && v && !u.titles.includes(v)) return false;
     if (k === 'bio') v = String(v || '').replace(/[<>\u0000-\u001f]/g, '').slice(0, 80);
     S.profile[k] = v; emit('profile', { k }); return true;
+  }
+
+  // ---------------- cosmetic shop
+  function buyCosmetic(id) {
+    const c = D.COSMETICS.find(x => x.id === id); if (!c || S.cosmetics[id]) return false;
+    if (S.gems < c.price) { emit('toast', { kind: 'bad', text: 'Gemmes insuffisantes' }); return false; }
+    S.gems -= c.price; S.cosmetics[id] = now(); emit('cosmetic', { c }); return true;
+  }
+  // ---------------- history for the statistics screen (one sample per minute of play, 3 h kept)
+  function histTick() {
+    const t = Math.floor(S.stats.playTime / 60);
+    const last = S.hist[S.hist.length - 1];
+    if (last && last.m === t) return;
+    S.hist.push({ m: t, at: now(), gold: Math.round(S.stats.goldTotal || 0), xp: Math.round(S.stats.xpTotal || 0), kills: S.stats.kills, pw: Math.round(powerOf(Dd, 50)), g: S.bestG });
+    if (S.hist.length > 180) S.hist.splice(0, S.hist.length - 180);
   }
 
   // internal listener: contracts follow game events
@@ -980,7 +996,7 @@ const Engine = (() => {
     tickDots(h.dots, dt, d => hurtHero(d.v, d.type));
     if (h.dead) return;
     h.hp = Math.min(Dd.maxHp, h.hp + Dd.maxHp * Dd.regen / 100 * dt * (C.mob && !C.mob.dead ? 1 : 6) * (Dd.fx.second && h.hp < Dd.maxHp * 0.5 ? 1 + Dd.fx.second : 1));
-    if (!C.dayAt || S.stats.playTime > C.dayAt) { C.dayAt = S.stats.playTime + 10; refreshDaily(); refreshExped(); }
+    if (!C.dayAt || S.stats.playTime > C.dayAt) { C.dayAt = S.stats.playTime + 10; refreshDaily(); refreshExped(); histTick(); }
     petTick(dt);
 
     // timers for special modes
@@ -1131,7 +1147,10 @@ const Engine = (() => {
   }
   function checkAch() {
     const st = S.stats;
-    const val = a => ({ kills: st.kills, level: S.level, bosses: st.bosses, maxG: S.bestG, found: st.found, crits: st.crits, upMax: st.upMax, fusions: st.fusions, ascensions: S.ascensions, dungeons: st.dungeons, worldboss: st.worldboss, goldTotal: st.goldTotal, bestiary: Object.keys(S.bestiary).length })[a.t];
+    const val = a => ({ kills: st.kills, level: S.level, bosses: st.bosses, maxG: S.bestG, found: st.found, crits: st.crits, upMax: st.upMax, fusions: st.fusions, ascensions: S.ascensions, dungeons: st.dungeons, worldboss: st.worldboss, goldTotal: st.goldTotal, bestiary: Object.keys(S.bestiary).length,
+      tower: S.tower.best, pets: Object.keys(S.pets.owned).length, petMax: Math.max(0, ...Object.values(S.pets.owned).map(o => o.lvl)), contracts: st.contracts || 0,
+      loginTotal: S.login.total || 0, expeds: st.expeds || 0, mastery: Object.values(S.mastery).reduce((x, v) => x + v, 0), ultimates: D.MASTERY.filter(n => n.row === 5 && S.mastery[n.id]).length,
+      uniques: Object.keys(S.uniques).length, setsDone: D.setsDone(S), bounties: st.bounties || 0, midas: st.midas || 0 })[a.t];
     let changed = false;
     for (const a of D.ACH) if (!S.ach[a.id] && val(a) >= a.n) { S.ach[a.id] = now(); changed = true; emit('ach', { a }); }
     if (changed) recompute();
@@ -1144,7 +1163,7 @@ const Engine = (() => {
   function ascend(newCls) {
     const gain = soulsPreview(); if (gain <= 0) return false;
     S.souls += gain; S.ascensions++;
-    const keep = { name: S.name, souls: S.souls, talents: S.talents, ascensions: S.ascensions, ach: S.ach, stats: S.stats, bestiary: S.bestiary, collection: S.collection, uniques: S.uniques, setsFound: S.setsFound, gems: S.gems, keys: S.keys, mats: S.mats, quests: S.quests, settings: S.settings, bestG: S.bestG, zonesSeen: S.zonesSeen, unlocked: S.unlocked, worldBossNext: S.worldBossNext, itemSeq: S.itemSeq, pets: S.pets, eggs: S.eggs, eggZones: S.eggZones, daily: S.daily, login: S.login, tower: S.tower, exped: S.exped, profile: S.profile, seenTips: S.seenTips, potions: S.potions, bagUp: S.bagUp, gatherUp: S.gatherUp, created: S.created };
+    const keep = { name: S.name, souls: S.souls, talents: S.talents, ascensions: S.ascensions, ach: S.ach, stats: S.stats, bestiary: S.bestiary, collection: S.collection, uniques: S.uniques, setsFound: S.setsFound, gems: S.gems, keys: S.keys, mats: S.mats, quests: S.quests, settings: S.settings, bestG: S.bestG, zonesSeen: S.zonesSeen, unlocked: S.unlocked, worldBossNext: S.worldBossNext, itemSeq: S.itemSeq, pets: S.pets, eggs: S.eggs, eggZones: S.eggZones, daily: S.daily, login: S.login, tower: S.tower, exped: S.exped, profile: S.profile, cosmetics: S.cosmetics, seenVersion: S.seenVersion, hist: S.hist, seenTips: S.seenTips, potions: S.potions, bagUp: S.bagUp, gatherUp: S.gatherUp, created: S.created };
     const cls = newCls || S.cls;
     S = Object.assign(newState(S.name, cls), keep);
     S.skillPts = tal('mastery');
@@ -1184,7 +1203,7 @@ const Engine = (() => {
     soulsPreview, ascend, buyTalent, train, trainCost, tal, boostActive, makeItem, rollRarity, addItem, startCombat,
     dayKey, seasonKey, weeklyZone, mRank, masterySpent, masteryCanUp, masteryUp, masteryReset, masteryResetCost,
     hatchEgg, petFeed, petFeedCost, petSetActive, petOwned, refreshDaily, claimContract, claimDailyChest, claimLogin, contractGold,
-    startTower, finishTower, towerStartFloor, towerZone, refreshExped, expedSlots, expedDur, expedSend, expedCollect, profileUnlocks, setProfile,
+    buyCosmetic, startTower, finishTower, towerStartFloor, towerZone, refreshExped, expedSlots, expedDur, expedSend, expedCollect, profileUnlocks, setProfile,
   };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;
