@@ -57,8 +57,13 @@ async function currentUser(req) {
 }
 async function requireUser(req) { const u = await currentUser(req); if (!u) throw new HttpError(401, 'Connexion requise.'); return u; }
 const visible = u => u && !u.banned && !u.flagged && u.summary && u.summary.cls;
+// Displayed title: a season title chosen on the server wins, else the achievement title picked in the profile
+const dispTitle = u => u.title || (((game.DATA.TITLES.find(t => t.id === (u.profile || {}).title)) || {}).name) || '';
+const look = u => ({ avatar: (u.profile || {}).avatar || ('c:' + (u.summary ? u.summary.cls : 'warrior')), frame: (u.profile || {}).frame || 'basic' });
+const onlineAt = async ids => { if (!ids.length) return {}; const sc = await pipe(ids.map(id => ['ZSCORE', 'active', id])); const o = {}; ids.forEach((id, i) => { o[id] = +sc[i] || 0; }); return o; };
+const ONLINE_MS = 7 * 60e3;
 function publicUser(u, extra = {}) {
-  return Object.assign({ name: u.name, title: u.title || '', cls: u.summary ? u.summary.cls : null, level: u.summary ? u.summary.level : 1, power: u.power || 0, flagged: !!u.flagged, createdAt: u.createdAt }, extra);
+  return Object.assign({ name: u.name, title: dispTitle(u), ...look(u), cls: u.summary ? u.summary.cls : null, level: u.summary ? u.summary.level : 1, power: u.power || 0, flagged: !!u.flagged, createdAt: u.createdAt }, extra);
 }
 async function issueSession(u) {
   const token = auth.newToken();
@@ -133,7 +138,7 @@ async function settleWorldBoss(wb) {
 // ------------------------------------------------------------------ leaderboards
 async function leaderboard(board, scope, cls, me) {
   const season = await ensureSeason();
-  const key = { stage: scope === 'season' ? `lb:stage:${season}` : 'lb:stage', power: 'lb:power', asc: 'lb:asc', arena: `lb:arena:${season}`, wb: `lb:wb:${season}` }[board];
+  const key = { stage: scope === 'season' ? `lb:stage:${season}` : 'lb:stage', power: 'lb:power', asc: 'lb:asc', arena: `lb:arena:${season}`, wb: `lb:wb:${season}`, tower: `lb:tower:${season}` }[board];
   if (!key) throw new HttpError(400, 'Classement inconnu.');
   const [rows, total, myRank] = await pipe([['ZREVRANGE', key, 0, 199, 'WITHSCORES'], ['ZCARD', key], me ? ['ZREVRANK', key, me.id] : ['ECHO', '']]);
   const ids = []; const score = {};
@@ -141,7 +146,7 @@ async function leaderboard(board, scope, cls, me) {
   const users = ids.length ? (await r('MGET', ...ids.map(i => `user:${i}`))).map(json) : [];
   let list = users.filter(visible).filter(u => !cls || u.summary.cls === cls);
   const val = u => board === 'asc' ? u.summary.ascensions : score[u.id];
-  const fmtRow = (u, i) => ({ rank: i + 1, name: u.name, title: u.title || '', cls: u.summary.cls, level: u.summary.level, value: val(u), sub: board === 'asc' ? u.summary.bestG : board === 'arena' ? arena.rankOf(score[u.id]) : undefined, me: !!me && u.id === me.id });
+  const fmtRow = (u, i) => ({ rank: i + 1, name: u.name, title: dispTitle(u), ...look(u), cls: u.summary.cls, level: u.summary.level, value: val(u), sub: board === 'asc' ? u.summary.bestG : board === 'arena' ? arena.rankOf(score[u.id]) : undefined, me: !!me && u.id === me.id });
   const top = list.slice(0, 100).map(fmtRow);
   let mine = null;
   if (me && visible(me)) {
@@ -243,7 +248,11 @@ async function putSave(req, body) {
   const prev = u.summary || u.baseline || game.baselineSummary(u.createdAt);
   const reasons = game.validate(save, prev, { now: CFG.dev ? now + 1e9 : now, gemGrants: grants });
   if (reasons.length) {
-    u.strikes = (u.strikes || 0) + 1; if (u.strikes >= 5) u.flagged = true;
+    // Only impossible items/stats count as strikes, at most one per hour; rate-only refusals just wait for time to pass.
+    if (reasons.hard.length && now - (u.lastStrikeAt || 0) > 3600e3) {
+      u.strikes = (u.strikes || 0) + 1; u.lastStrikeAt = now;
+      if (u.strikes >= 5) { u.flagged = true; u.hardFlag = true; }
+    }
     u.lastRejection = { at: now, reasons };
     await r(...putUser(u));
     console.warn(`[anti-triche] ${u.name} : ${reasons.join(' | ')}`);
@@ -252,8 +261,9 @@ async function putSave(req, body) {
   let a; try { a = game.analyze(save); } catch (e) { throw new HttpError(422, 'Sauvegarde illisible par le moteur du jeu.'); }
   save.name = u.name;
   const old = u.summary || {};
-  u.summary = game.summarize(save, now); u.power = a.power; u.snapshot = a.snapshot;
+  u.summary = game.summarize(save, now); u.power = a.power; u.snapshot = a.snapshot; u.profile = game.profileOf(save); u.profile.bio = clean(u.profile.bio);
   u.saveRev = (u.saveRev || 0) + 1; u.lastSaveAt = now; u.lastSeen = now;
+  if (u.flagged && !u.hardFlag) { u.flagged = false; u.strikes = 0; } // flagged by the old, stricter rule: a valid save clears it
   const season = await ensureSeason();
   const cmds = [['SET', `save:${u.id}`, JSON.stringify(save)], putUser(u), ['ZADD', 'active', now, u.id], ['ZADD', 'lb:power', u.power, u.id]];
   if (grants) cmds.push(['DECRBY', `grants:${u.id}`, grants]);
@@ -261,6 +271,7 @@ async function putSave(req, body) {
   if (u.summary.bestG !== old.bestG) cmds.push(['ZADD', 'lb:stage', u.summary.bestG, u.id]);
   if (u.summary.ascensions !== old.ascensions || u.summary.bestG !== old.bestG) cmds.push(['ZADD', 'lb:asc', u.summary.ascensions * 100000 + u.summary.bestG, u.id]);
   cmds.push(['ZADD', `lb:stage:${season}`, 'GT', save.maxG | 0, u.id]);
+  if (u.summary.towerSeason === season && u.summary.towerSeasonBest > 0) cmds.push(['ZADD', `lb:tower:${season}`, 'GT', u.summary.towerSeasonBest, u.id]);
   if (u.snapshot.level >= 10) cmds.push(['ZADD', 'lb:elo', 'NX', 1000, u.id], ['ZADD', 'wbceil', Math.round(game.damageCeiling(u.snapshot, 45)), u.id]);
   await pipe(cmds);
   return { rev: u.saveRev, power: u.power, savedAt: now };
@@ -294,7 +305,7 @@ route('POST', 'rewards/claim', async (req, body) => {
   if (rw.title) cmds.push(['SADD', `titles:${u.id}`, rw.title]);
   await pipe(cmds);
   if (rw.title && !u.title) { u.title = rw.title; await r(...putUser(u)); }
-  return { gems: rw.gems || 0, title: rw.title || null };
+  return { gems: rw.gems || 0, title: rw.title || null, farmMin: rw.farmMin || 0 };
 });
 
 route('GET', 'arena', async req => {
@@ -376,6 +387,90 @@ route('POST', 'worldboss/hit', async (req, body) => {
     killed = true; wb.killedAt = Date.now(); await settleWorldBoss(wb);
   }
   return { dealt: dmg, capped: dmg < claimed, hp: Math.max(0, hp), maxHp: wb.maxHp, killed };
+});
+
+// ------------------------------------------------------------------ public profile
+const BAD = ['merde', 'putain', 'connard', 'connasse', 'salope', 'encul', 'pute', 'batard', 'bâtard', 'nique', 'fdp', 'ntm', 'pd', 'fuck', 'shit', 'bitch', 'nigg', 'negro', 'pédé', 'tg'];
+function clean(text) {
+  let t = String(text || '').replace(/<[^>]*>/g, '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim();
+  for (const w of BAD) t = t.replace(new RegExp(`(^|[^a-zà-ÿ])(${w}[a-zà-ÿ]*)`, 'gi'), (m, a, b) => a + '*'.repeat(b.length));
+  return t;
+}
+async function userByName(name) { const id = await r('GET', `uname:${String(name || '').trim().toLowerCase()}`); const u = id ? await getUser(id) : null; if (!u || u.banned) throw new HttpError(404, 'Joueur introuvable.'); return u; }
+route('GET', 'profile', async (req, body, q) => {
+  const u = await userByName(q.get('name'));
+  const [seen, frN] = await pipe([['ZSCORE', 'active', u.id], ['SCARD', `fr:${u.id}`]]);
+  const s = u.summary || {};
+  return { name: u.name, title: dispTitle(u), ...look(u), badge: (u.profile || {}).badge || '', bio: (u.profile || {}).bio || '', pet: (u.profile || {}).pet || null,
+    cls: s.cls || null, level: s.level || 1, bestG: s.bestG || 1, ascensions: s.ascensions || 0, power: u.power || 0, towerBest: s.towerBest || 0, playTime: s.playTime || 0,
+    stats: (u.profile || {}).stats || {}, friends: +frN || 0, createdAt: u.createdAt, online: Date.now() - (+seen || 0) < ONLINE_MS, lastSeen: +seen || 0, flagged: !!u.flagged };
+});
+
+// ------------------------------------------------------------------ friends
+const MAX_FRIENDS = 30;
+route('GET', 'friends', async req => {
+  const u = await requireUser(req);
+  const [fr, rq] = await pipe([['SMEMBERS', `fr:${u.id}`], ['SMEMBERS', `frq:${u.id}`], ['ZADD', 'active', Date.now(), u.id]]);
+  const ids = [...fr, ...rq];
+  const users = ids.length ? (await r('MGET', ...ids.map(i => `user:${i}`))).map(json) : [];
+  const byId = Object.fromEntries(users.filter(Boolean).map(x => [x.id, x]));
+  const seen = await onlineAt(fr);
+  const gifts = fr.length ? await pipe(fr.map(id => ['EXISTS', `gift:${u.id}:${id}:${today()}`])) : [];
+  const card = x => ({ name: x.name, title: dispTitle(x), ...look(x), cls: x.summary ? x.summary.cls : null, level: x.summary ? x.summary.level : 1, bestG: x.summary ? x.summary.bestG : 1 });
+  return {
+    friends: fr.map((id, i) => byId[id] && !byId[id].banned ? Object.assign(card(byId[id]), { online: Date.now() - seen[id] < ONLINE_MS, lastSeen: seen[id], giftSent: !!gifts[i] }) : null).filter(Boolean)
+      .sort((a, b) => (b.online - a.online) || (b.lastSeen - a.lastSeen)),
+    requests: rq.map(id => byId[id] && !byId[id].banned ? card(byId[id]) : null).filter(Boolean), max: MAX_FRIENDS,
+  };
+});
+route('POST', 'friends/request', async (req, body) => {
+  const u = await requireUser(req); await limit('frq:' + u.id, 20, 3600);
+  const o = await userByName(body.name);
+  if (o.id === u.id) throw new HttpError(400, 'Vous êtes déjà votre meilleur ami.');
+  const [already, n, theyAsked] = await pipe([['SISMEMBER', `fr:${u.id}`, o.id], ['SCARD', `fr:${u.id}`], ['SISMEMBER', `frq:${u.id}`, o.id]]);
+  if (already) throw new HttpError(409, `${o.name} est déjà votre ami.`);
+  if (n >= MAX_FRIENDS) throw new HttpError(409, `Maximum ${MAX_FRIENDS} amis.`);
+  if (theyAsked) { await pipe([['SADD', `fr:${u.id}`, o.id], ['SADD', `fr:${o.id}`, u.id], ['SREM', `frq:${u.id}`, o.id]]); return { ok: true, accepted: true }; }
+  await r('SADD', `frq:${o.id}`, u.id);
+  return { ok: true };
+});
+route('POST', 'friends/accept', async (req, body) => {
+  const u = await requireUser(req); const o = await userByName(body.name);
+  if (!(await r('SREM', `frq:${u.id}`, o.id))) throw new HttpError(404, 'Demande introuvable.');
+  const [n] = await pipe([['SCARD', `fr:${u.id}`]]);
+  if (n >= MAX_FRIENDS) throw new HttpError(409, `Maximum ${MAX_FRIENDS} amis.`);
+  await pipe([['SADD', `fr:${u.id}`, o.id], ['SADD', `fr:${o.id}`, u.id], ['SREM', `frq:${o.id}`, u.id]]);
+  return { ok: true };
+});
+route('POST', 'friends/decline', async (req, body) => { const u = await requireUser(req); const o = await userByName(body.name); await r('SREM', `frq:${u.id}`, o.id); return { ok: true }; });
+route('POST', 'friends/remove', async (req, body) => { const u = await requireUser(req); const o = await userByName(body.name); await pipe([['SREM', `fr:${u.id}`, o.id], ['SREM', `fr:${o.id}`, u.id]]); return { ok: true }; });
+route('POST', 'friends/gift', async (req, body) => {
+  const u = await requireUser(req); const o = await userByName(body.name);
+  if (!(await r('SISMEMBER', `fr:${u.id}`, o.id))) throw new HttpError(403, 'Ce joueur n\'est pas votre ami.');
+  if (!(await r('SET', `gift:${u.id}:${o.id}:${today()}`, '1', 'NX', 'EX', 2 * DAY))) throw new HttpError(409, 'Cadeau déjà envoyé aujourd\'hui.');
+  await r('RPUSH', `rewards:${o.id}`, JSON.stringify({ id: rid(), at: Date.now(), gems: 2, farmMin: 10, text: `Cadeau de ${u.name}` }));
+  return { ok: true };
+});
+
+// ------------------------------------------------------------------ global chat (polled; read needs no session to keep the quota low)
+route('GET', 'chat', async (req, body, q) => {
+  const after = +q.get('after') || 0;
+  const seq = +(await r('GET', 'chat:seq')) || 0;
+  if (seq <= after) return { seq, messages: [] };
+  const msgs = (await r('LRANGE', 'chat', 0, 59)).map(json).filter(m => m && m.id > after).reverse();
+  return { seq, messages: msgs };
+});
+route('POST', 'chat', async (req, body) => {
+  const u = await requireUser(req);
+  if (u.muted) throw new HttpError(403, 'Vous ne pouvez plus écrire dans le chat.');
+  if ((u.summary ? u.summary.level : 1) < 5) throw new HttpError(403, 'Le chat s\'ouvre au niveau 5 (synchronisez votre partie).');
+  await limit('chat:' + u.id, 1, 3); await limit('chatm:' + u.id, 15, 60);
+  const text = clean(body.text).slice(0, 140);
+  if (!text) throw new HttpError(400, 'Message vide.');
+  const id = await r('INCR', 'chat:seq');
+  const msg = { id, at: Date.now(), name: u.name, title: dispTitle(u), ...look(u), cls: u.summary ? u.summary.cls : null, text };
+  await pipe([['LPUSH', 'chat', JSON.stringify(msg)], ['LTRIM', 'chat', 0, 99], ['ZADD', 'active', Date.now(), u.id]]);
+  return { ok: true, id };
 });
 
 // ------------------------------------------------------------------ handler (Vercel Node runtime or local test harness)

@@ -62,6 +62,9 @@ function createMock() {
       case 'LLEN': { const v = get(a[0], 'l'); return v ? v.l.length : 0; }
       case 'LREM': { const v = get(a[0], 'l'); if (!v) return 0; const i = v.l.indexOf(a[2]); if (i < 0) return 0; v.l.splice(i, 1); return 1; }
       case 'SADD': { let v = get(a[0], 'S'); if (!v) { v = { t: 'S', s: new Set() }; kv.set(a[0], v); } let n = 0; for (const x of a.slice(1)) if (!v.s.has(x)) { v.s.add(x); n++; } return n; }
+      case 'SCARD': { const v = get(a[0], 'S'); return v ? v.s.size : 0; }
+      case 'SREM': { const v = get(a[0], 'S'); if (!v) return 0; let n = 0; for (const x of a.slice(1)) if (v.s.delete(x)) n++; return n; }
+      case 'EXISTS': return a.filter(k => alive(k)).length;
       case 'SMEMBERS': { const v = get(a[0], 'S'); return v ? [...v.s] : []; }
       case 'SISMEMBER': { const v = get(a[0], 'S'); return v && v.s.has(a[1]) ? 1 : 0; }
       default: throw new Error('ERR unknown command ' + C);

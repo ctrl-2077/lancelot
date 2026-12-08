@@ -58,7 +58,11 @@ const Engine = (() => {
       worldBossNext: now() + 5 * 60 * 1000, keyRegenAt: now(),
       gatherAcc: ZONES.map(() => 0),
       unlocked: {}, seenTips: {},
-      settings: { sfx: 0.55, music: 0.25, offlineCap: 8, shake: true, flashes: true },
+      settings: { sfx: 0.55, music: 0.25, offlineCap: 8, shake: true, flashes: true, dmgNumbers: true, particles: 'high', showPet: true, lootToast: 0, confirmSell: true, fps: 60, uiScale: 100, chat: true },
+      mastery: {}, pets: { owned: {}, active: null }, eggs: 0, eggZones: {},
+      daily: { day: '', list: [], chest: false }, login: { last: '', streak: 0, claimed: true, total: 0 },
+      tower: { best: 0, season: '', sbest: 0 }, exped: { day: '', missions: [], slots: [] },
+      profile: { avatar: 'c:' + cls, frame: 'basic', badge: '', title: 'novice', bio: '' },
     };
   }
 
@@ -129,6 +133,7 @@ const Engine = (() => {
     const pieces = setPieces(eq);
     for (const id in pieces) for (const [n, st0, fx0] of SETS[id].b) if (pieces[id] >= n) { addSt(st0); if (fx0) addFx(fx0); }
     for (const slot in eq) { const u = eq[slot] && eq[slot].uniq && UNIQUES[eq[slot].uniq]; if (u) { if (u.st) addSt(u.st); if (u.fx) addFx(u.fx); } }
+    masteryStats(addSt, addFx); petBonus(addSt);
     if (S.passive) cls.passive.apply(s, S.passive);
     const ab = achBonus();
     const prim = st[cls.primary];
@@ -425,7 +430,8 @@ const Engine = (() => {
   function spawnNext() {
     const g = S.g, z = zoneIdx(g), Z = ZONES[z];
     let mob;
-    if (C.mode === 'dungeon') {
+    if (C.mode === 'tower') mob = towerMob();
+    else if (C.mode === 'dungeon') {
       const d = C.dungeon;
       if (d.wave < 5) mob = makeMob(d.wave % 2 ? pick(ZONES[d.z].mobs) : ZONES[d.z].elite, d.g, 'elite', pick(D.ELITE_AFFIX));
       else mob = makeMob(ZONES[d.z].boss, d.g, 'boss');
@@ -437,7 +443,12 @@ const Engine = (() => {
       if (g > 90) { const k = Math.floor((g - 91) / 10); mob.name = `${mob.name} ${['II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'][k] || '∞'}`; }
     } else if (stageOf(g) === 5 && S.stageKills === BAL.killsPerStage - 1) {
       mob = makeMob(Z.elite, g, 'elite', pick(D.ELITE_AFFIX));
+    } else if (Math.random() < D.BOUNTY.chance) {
+      mob = makeMob(pick(Z.mobs), g, 'elite'); mob.hp = mob.maxHp = mob.hp * D.BOUNTY.hp; mob.bounty = true; mob.name = 'Prime : ' + mob.name;
     } else mob = makeMob(pick(Z.mobs), g, 'normal');
+    if (C.mode === 'stage' && zoneIdx(g) === weeklyZone() && !mob.world) { mob.hp = mob.maxHp = mob.hp * D.WEEKLY.hp; mob.atk *= D.WEEKLY.atk; mob.cursed = true; }
+    if (C.carry && !mob.world) { mob.hp = Math.max(mob.maxHp * 0.05, mob.hp - C.carry); } C.carry = 0;
+    if (Dd.fx.aegis) { C.hero.shield = Math.max(C.hero.shield, Dd.maxHp * Dd.fx.aegis); C.hero.shieldT = 30; }
     C.mob = mob;
     if (mob.kind === 'boss') emit('bossSpawn', { mob }); else emit('spawn', { mob });
   }
@@ -460,8 +471,12 @@ const Engine = (() => {
     if (F.lastStand && h.hp < Dd.maxHp * 0.35) dmg *= 1 + F.lastStand;
     if (F.firstStrike && !mob.struck) dmg *= F.firstStrike;
     mob.struck = true;
+    if (F.combo) { if (C.comboMob !== mob) { C.comboMob = mob; C.combo = 0; } C.combo = Math.min(20, C.combo + 1); dmg *= 1 + C.combo * F.combo / 100; }
+    if (F.fury) { C.hitN = (C.hitN || 0) + 1; if (C.hitN % 10 === 0) { dmg *= 3; emit('fury'); } }
+    if (C.mode === 'tower' && F.tower) dmg *= 1 + F.tower;
     dealToMob(dmg, crit, opt.kind || 'hit', opt.fx);
     if (crit && F.echo && !mob.dead && Math.random() < F.echo) dealToMob(dmg * 0.5, false, 'echo', opt.fx);
+    if (crit && F.bleed && !mob.dead) mob.dots.push({ type: 'bleed', t: 3, tick: 1, v: dmg * F.bleed / 3 });
     if (F.reap && !mob.dead && mob.kind === 'normal' && mob.hp / mob.maxHp < F.reap) { emit('reap', { mob }); dealToMob(mob.hp + (mob.shield || 0), true, 'reap'); }
     if (Dd.ls > 0) healHero(dmg * Dd.ls / 100, true);
     if (mob.affix && mob.affix.thorns) hurtHero(dmg * mob.affix.thorns * 0.05, 'thorns');
@@ -474,7 +489,7 @@ const Engine = (() => {
     mob.hp -= dmg;
     if (C.wb) C.wb.dealt += dmg + absorbed;
     emit('dmg', { to: 'mob', amount: dmg + absorbed, crit, kind, fx, shield: absorbed > 0 });
-    if (mob.hp <= 0) killMob();
+    if (mob.hp <= 0) { if (Dd.fx.overkill && !mob.world) C.carry = -mob.hp * Dd.fx.overkill; killMob(); }
   }
   function healHero(v, quiet) {
     const h = C.hero; if (h.dead) return;
@@ -483,11 +498,13 @@ const Engine = (() => {
   }
   function hurtHero(raw, kind = 'hit') {
     const h = C.hero; if (h.dead) return 0;
-    if (kind === 'hit' && Math.random() * 100 < Dd.dodge + (h.buffs.shadow ? 30 : 0)) { emit('dodge'); return 0; }
+    if (kind === 'hit' && Math.random() * 100 < Dd.dodge + (h.buffs.shadow ? 30 : 0)) { emit('dodge'); if (Dd.fx.riposte && C.mob && !C.mob.dead) { emit('riposte'); heroDamage(Dd.fx.riposte, { kind: 'riposte' }); } return 0; }
     const g = C.mob ? C.mob.g : S.g;
     let dmg = raw * (1 - drAt(Dd.armor, g));
     if (h.buffs.dr) dmg *= 1 - h.buffs.dr.v;
     if (Dd.fx.lastStand && h.hp < Dd.maxHp * 0.35) dmg *= 0.75;
+    if (Dd.fx.rampart && C.mob && C.mob.kind !== 'normal') dmg *= Math.max(0.5, 1 - Dd.fx.rampart);
+    if (C.mode === 'tower' && Dd.fx.tower) dmg /= 1 + Dd.fx.tower;
     let abs = 0;
     if (h.shield > 0) { abs = Math.min(h.shield, dmg); h.shield -= abs; dmg -= abs; }
     h.hp -= dmg;
@@ -505,7 +522,8 @@ const Engine = (() => {
     S.bestiary[mob.id] = (S.bestiary[mob.id] || 0) + 1;
     if (C.mode === 'worldboss') { finishWorldBoss(true); return; }
     if (Dd.fx.siphon) healHero(Dd.maxHp * Dd.fx.siphon, true);
-    const gold = gainGold(mob.gold), xp = gainXp(mob.xp);
+    let gold = gainGold(mob.gold * (mob.cursed ? D.WEEKLY.loot : 1) * (mob.bounty ? D.BOUNTY.gold : 1)), xp = gainXp(mob.xp);
+    if (Dd.fx.midas && Math.random() < Dd.fx.midas) { const j = gainGold(mob.gold * 50); gold += j; emit('midas', { gold: j }); }
     const drops = [];
     let mats = 0;
     const z = mob.z;
@@ -513,14 +531,16 @@ const Engine = (() => {
     const mfx = Dd.mf;
     if (C.mode === 'dungeon' && mob.kind === 'boss') {
       for (let i = 0; i < 3; i++) drops.push(lootItem(mob.g, rollRarity(mfx + 150, 2, 3), 'crypt', C.dungeon.z));
-    } else if (mob.kind === 'boss') {
+    } else if (mob.kind === 'boss' && !mob.tower) {
       const n = 2 + (Math.random() < 0.35 ? 1 : 0);
       const first = S.bestG <= mob.g;
       for (let i = 0; i < n; i++) drops.push(lootItem(Math.min(S.bestG + 1, mob.g + rint(0, 1)), rollRarity(mfx + 60, first && i === 0 ? 2 : 1, 2.5), 'boss', z));
-      if (Math.random() < 0.3) { S.keys++; emit('toast', { kind: 'good', text: 'Clé de donjon obtenue !', icon: D.UI_ICONS.key }); }
+      if (Math.random() < 0.3 + (Dd.fx.keys || 0)) { S.keys++; emit('toast', { kind: 'good', text: 'Clé de donjon obtenue !', icon: D.UI_ICONS.key }); }
+      if (C.mode === 'stage' && (first && !S.eggZones[z] || Math.random() < 0.03)) { S.eggZones[z] = 1; S.eggs++; emit('egg', { from: 'boss' }); }
       S.gems += 2 + z;
-    } else if (mob.kind === 'elite') drops.push(lootItem(Math.min(S.bestG + 1, mob.g + 1), rollRarity(mfx + 40, 1, 1.5), 'elite', z));
-    else if (Math.random() < BAL.dropChance * (1 + mfx / 400)) drops.push(lootItem(Math.max(1, mob.g + rint(-1, 1)), rollRarity(mfx), 'normal', z));
+    } else if (mob.kind === 'elite' && !mob.tower) drops.push(lootItem(Math.min(S.bestG + 1, mob.g + 1), rollRarity(mfx + 40, 1, 1.5), 'elite', z));
+    else if (Math.random() < BAL.dropChance * (1 + mfx / 400) * (mob.cursed ? D.WEEKLY.loot : 1)) drops.push(lootItem(Math.max(1, mob.g + rint(-1, 1)), rollRarity(mfx), 'normal', z));
+    if (mob.bounty) { drops.push(lootItem(Math.min(S.bestG + 1, mob.g + 1), Math.max(3, rollRarity(mfx + 120, 3, 3)), 'elite', z)); S.stats.bounties = (S.stats.bounties || 0) + 1; emit('bounty', { mob }); }
     emit('kill', { mob, gold, xp, mats, z });
     for (const it of drops) { const kept = addItem(it, 'kill'); emit('loot', { item: it, kept: !!kept }); }
     onMobKilled(mob);
@@ -528,6 +548,7 @@ const Engine = (() => {
 
   function onMobKilled(mob) {
     C.spawnT = BAL.respawn;
+    if (C.mode === 'tower') { towerFloorCleared(); return; }
     if (C.mode === 'dungeon') {
       C.dungeon.wave++;
       if (mob.kind === 'boss') { finishDungeon(true); }
@@ -575,6 +596,7 @@ const Engine = (() => {
     emit('heroDie', { mode: C.mode });
     if (C.mode === 'dungeon') { finishDungeon(false); return; }
     if (C.mode === 'worldboss') { finishWorldBoss(false); return; }
+    if (C.mode === 'tower') { finishTower('death'); return; }
     // retreat: step back one stage and farm before retrying
     if (S.g > 1) { S.g = isBossStage(S.g) ? S.g - 1 : Math.max(1, S.g - 1); }
     S.stageKills = 0; S.retreatUntil = S.stats.playTime + 40;
@@ -589,7 +611,7 @@ const Engine = (() => {
     if (sk.kind !== 'heal' && sk.kind !== 'buff' && sk.kind !== 'shield' && (!mob || mob.dead || mob.walkT > 0)) return false;
     if (sk.kind === 'heal' && !manual && h.hp > Dd.maxHp * 0.65) return false;
     if (sk.kind === 'shield' && !manual && (h.shield > 0 || !mob || mob.dead)) return false;
-    h.cds[sk.id] = sk.cd * (1 - Dd.cdr / 100);
+    h.cds[sk.id] = Dd.fx.archmage && Math.random() < Dd.fx.archmage ? 0.6 : sk.cd * (1 - Dd.cdr / 100);
     const sp = Dd.skillPow;
     emit('cast', { sk });
     switch (sk.kind) {
@@ -698,6 +720,243 @@ const Engine = (() => {
     emit('modeChange', { mode: 'stage' });
   }
 
+  // ================================================================== v1.1 systems
+  const dayKey = (t = now()) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const seasonKey = () => new Date(now()).toISOString().slice(0, 7); // same month key as the server (UTC)
+  const weekIdx = () => Math.floor((now() / 86400000 + 3) / 7);    // weeks since a Monday
+  const weeklyZone = () => weekIdx() % ZONES.length;
+  function seeded(str) { let h = 2166136261; for (const c of str) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return () => { h ^= h << 13; h ^= h >>> 17; h ^= h << 5; return ((h >>> 0) % 1e6) / 1e6; }; }
+
+  // ---------------- mastery tree
+  const mRank = id => (S.mastery || {})[id] || 0;
+  function masterySpent(br) { let n = 0; for (const nd of D.MASTERY) if (!br || nd.br === br) for (let r = 0; r < mRank(nd.id); r++) n += D.masteryCost(nd, r); return n; }
+  function masteryCanUp(id) {
+    const nd = D.MASTERY.find(x => x.id === id); if (!nd) return 'Nœud inconnu';
+    if (mRank(id) >= nd.max) return 'Rang maximal';
+    if (masterySpent(nd.br) < nd.row * 5) return `${nd.row * 5} points requis dans la branche`;
+    if (S.skillPts < D.masteryCost(nd, mRank(id))) return 'Points de compétence insuffisants';
+    return '';
+  }
+  function masteryUp(id) {
+    if (masteryCanUp(id)) return false;
+    const nd = D.MASTERY.find(x => x.id === id);
+    S.skillPts -= D.masteryCost(nd, mRank(id)); S.mastery[id] = mRank(id) + 1;
+    recompute(); emit('mastery', { id }); return true;
+  }
+  const masteryResetCost = () => Math.round(BAL.respecCost(S.level) * 2);
+  function masteryReset() {
+    const spent = masterySpent(); if (!spent) return false;
+    if (S.gold < masteryResetCost()) return false;
+    S.gold -= masteryResetCost(); S.skillPts += spent; S.mastery = {}; recompute(); emit('mastery', { reset: true }); return true;
+  }
+  function masteryStats(addSt, addFx) {
+    for (const nd of D.MASTERY) {
+      const r = mRank(nd.id); if (!r) continue;
+      if (nd.st) { const o = {}; for (const k in nd.st) o[k] = nd.st[k] * r; addSt(o); }
+      if (nd.fx) { const o = {}; for (const k in nd.fx) o[k] = nd.fx[k] * r; addFx(o); }
+    }
+  }
+
+  // ---------------- pets
+  const petOwned = id => (S.pets.owned || {})[id];
+  function petBonus(addSt) {
+    const id = S.pets.active, o = id && petOwned(id), p = o && D.PETS.find(x => x.id === id);
+    if (p) addSt({ [p.bonus]: D.petValue(p, o.lvl, o.stars) });
+  }
+  function hatchEgg() {
+    if (S.eggs <= 0) return null;
+    S.eggs--;
+    const pool = D.PETS.filter(p => !p.rare || Math.random() < 0.35);
+    const p = pick(pool.length ? pool : D.PETS);
+    const o = petOwned(p.id);
+    let dup = false;
+    if (o) { dup = true; if (o.stars < 5) o.stars++; else gainGold(BAL.mGold(Math.max(5, S.bestG)) * 300, true); }
+    else S.pets.owned[p.id] = { lvl: 1, stars: 1 };
+    if (!S.pets.active) S.pets.active = p.id;
+    recompute(); emit('hatch', { pet: p, dup, stars: S.pets.owned[p.id].stars }); return p;
+  }
+  const petFeedCost = id => D.petFeedCost(petOwned(id).lvl, S.bestG);
+  function petFeed(id) {
+    const o = petOwned(id); if (!o || o.lvl >= D.PET_MAX) return false;
+    const c = petFeedCost(id); if (S.gold < c) { emit('toast', { kind: 'bad', text: 'Or insuffisant' }); return false; }
+    S.gold -= c; o.lvl++; S.stats.feeds = (S.stats.feeds || 0) + 1;
+    recompute(); emit('petFeed', { id, lvl: o.lvl }); return true;
+  }
+  function petSetActive(id) {
+    if (id && !petOwned(id)) return false;
+    if (id && (S.exped.slots || []).some(sl => sl && sl.pet === id)) { emit('toast', { kind: 'bad', text: 'Ce familier est en expédition' }); return false; }
+    S.pets.active = id || null; recompute(); emit('petActive', { id }); return true;
+  }
+  function petTick(dt) {
+    const id = S.pets.active, o = id && petOwned(id); if (!o) return;
+    const mob = C.mob; if (!mob || mob.dead || mob.walkT > 0) return;
+    C.petT = (C.petT === undefined ? 1.5 : C.petT) - dt;
+    if (C.petT > 0) return;
+    C.petT = 2.4;
+    const dmg = Dd.atk * (0.25 + 0.02 * o.lvl) * (1 + 0.1 * (o.stars - 1)) * (1 + (Dd.fx.petDmg || 0));
+    emit('petAttack', { id });
+    C.pend.push({ t: 0.25, fn: () => dealToMob(dmg, false, 'pet') });
+  }
+
+  // ---------------- daily contracts + login calendar
+  function refreshDaily() {
+    const today = dayKey();
+    if (S.daily.day !== today) {
+      const rnd0 = seeded(today + S.name + S.cls);
+      const pool = D.CONTRACTS.filter(c => !c.need || c.need(S));
+      const list = [];
+      while (list.length < 3 && pool.length) { const c = pool.splice(Math.floor(rnd0() * pool.length), 1)[0]; list.push({ id: c.id, n: c.n(S), p: 0, claimed: false }); }
+      S.daily = { day: today, list, chest: false };
+    }
+    if (S.login.last !== today) {
+      const y = dayKey(now() - 86400000);
+      S.login.streak = S.login.last === y ? (S.login.streak + 1) % D.LOGIN.length : 0;
+      S.login.last = today; S.login.claimed = false; S.login.total = (S.login.total || 0) + 1;
+      emit('newDay');
+    }
+  }
+  function contractTrack(t, n = 1) {
+    if (!S || !S.daily || !S.daily.list) return;
+    for (const c of S.daily.list) { const def = D.CONTRACTS.find(x => x.id === c.id); if (def && def.t === t && !c.claimed && c.p < c.n) { c.p = Math.min(c.n, c.p + n); if (c.p >= c.n) emit('contractDone', { c, def }); } }
+  }
+  const contractGold = () => Math.round(BAL.mGold(Math.max(5, S.bestG)) * 50);
+  function claimContract(i) {
+    const c = S.daily.list[i]; if (!c || c.claimed || c.p < c.n) return false;
+    c.claimed = true; S.stats.contracts = (S.stats.contracts || 0) + 1;
+    const gold = gainGold(contractGold(), true); S.gems += 5;
+    emit('contractClaim', { gold, gems: 5 }); return true;
+  }
+  function claimDailyChest() {
+    if (S.daily.chest || !S.daily.list.length || S.daily.list.some(c => !c.claimed)) return null;
+    S.daily.chest = true; S.gems += 15; S.keys++;
+    const it = makeItem(Math.max(1, Math.min(S.bestG, S.maxG)), rollRarity(Dd.mf + 150, 3, 3));
+    pushInv(it);
+    const egg = Math.random() < 0.25; if (egg) S.eggs++;
+    emit('loot', { item: it, from: 'chest' }); emit('dailyChest', { gems: 15, egg }); return { item: it, egg };
+  }
+  function claimLogin() {
+    if (S.login.claimed) return null;
+    const rw = D.LOGIN[S.login.streak]; S.login.claimed = true;
+    if (rw.gold) gainGold(BAL.mGold(Math.max(5, S.bestG)) * rw.gold * 10, true);
+    if (rw.potions) S.potions += rw.potions;
+    if (rw.keys) S.keys += rw.keys;
+    if (rw.gems) S.gems += rw.gems;
+    if (rw.eggs) S.eggs += rw.eggs;
+    let item = null;
+    if (rw.chest) { item = makeItem(Math.max(1, S.bestG), Math.max(rw.chest, rollRarity(Dd.mf + 200, rw.chest, 3))); pushInv(item); emit('loot', { item, from: 'chest' }); }
+    emit('loginClaim', { day: S.login.streak, rw }); return { rw, item };
+  }
+
+  // ---------------- infinite tower
+  function towerSeasonFix() { const k = seasonKey(); if (S.tower.season !== k) { S.tower.season = k; S.tower.sbest = 0; } }
+  const towerStartFloor = () => Math.max(1, Math.floor(S.tower.best / 10) * 10 + 1 - (S.tower.best % 10 === 0 && S.tower.best ? 10 : 0));
+  function startTower(fromStart) {
+    if (C.mode !== 'stage' || !S.unlocked.tower) return false;
+    towerSeasonFix();
+    const f = fromStart ? 1 : towerStartFloor();
+    C.tower = { f, t: D.TOWER.time, cleared: f - 1, start: f, retG: S.g };
+    C.mode = 'tower'; C.mob = null; C.spawnT = 0.9; C.hero.hp = Dd.maxHp; C.hero.dead = false; C.hero.dots = [];
+    emit('modeChange', { mode: 'tower', f }); return true;
+  }
+  function towerZone(f) { const sc = D.TOWER.scenes; return sc[Math.floor((f - 1) / 10) % sc.length]; }
+  function towerMob() {
+    const f = C.tower.f, g = D.TOWER.g(f), z = Math.floor((f - 1) / 10) % ZONES.length;
+    let m;
+    if (f % 10 === 0) { m = makeMob(ZONES[z].boss, g, 'boss'); m.mech = ZONES[z].bossMech || []; }
+    else m = makeMob(pick(ZONES[z].mobs.concat(ZONES[(z + 3) % ZONES.length].mobs)), g, 'elite', pick(D.ELITE_AFFIX));
+    m.z = zoneIdx(Math.min(g, ZONES.length * 10)); m.tower = true;
+    return m;
+  }
+  function towerFloorCleared() {
+    const T = C.tower, f = T.f; T.cleared = f;
+    S.stats.towerFloors = (S.stats.towerFloors || 0) + 1; contractTrack('tower');
+    let gems = 0, keys = 0, egg = false, mats = 0;
+    if (f > S.tower.best) {
+      S.tower.best = f; gems = 1 + Math.floor(f / 10);
+      if (f % 5 === 0) { mats = 5 + Math.floor(f / 5); const z = Math.min(ZONES.length - 1, Math.floor((f - 1) / 10)); S.mats[z] += mats; }
+      if (f % 10 === 0) { keys = 1; S.keys++; if (Math.random() < 0.5) { egg = true; S.eggs++; } }
+      S.gems += gems;
+    }
+    towerSeasonFix(); if (f > S.tower.sbest) S.tower.sbest = f;
+    emit('towerFloor', { f, gems, keys, egg, mats, record: gems > 0 });
+    T.f++; T.t = D.TOWER.time; C.spawnT = 1.3; healHero(Dd.maxHp * D.TOWER.heal, true);
+  }
+  function finishTower(reason) {
+    const T = C.tower; if (!T) return;
+    C.mode = 'stage'; C.tower = null; C.mob = null; C.spawnT = 1.2;
+    C.hero.dead = false; C.hero.hp = Dd.maxHp; C.hero.dots = []; C.hero.stun = 0;
+    emit('towerEnd', { cleared: T.cleared, start: T.start, reason, best: S.tower.best });
+    emit('modeChange', { mode: 'stage' });
+  }
+
+  // ---------------- expeditions (real time)
+  function refreshExped() {
+    const today = dayKey();
+    if (S.exped.day === today) return;
+    const r = seeded('ex' + today + S.name);
+    const maxZ = Math.max(0, Math.min(ZONES.length - 1, zoneIdx(Math.max(1, S.bestG))));
+    const foci = Object.keys(D.EXPED.focus);
+    S.exped.day = today;
+    S.exped.missions = D.EXPED.durs.map((dur, i) => ({ name: D.EXPED.names[Math.floor(r() * D.EXPED.names.length)], z: Math.floor(r() * (maxZ + 1)), dur, focus: foci[Math.floor(r() * foci.length)], taken: false, i }));
+  }
+  const expedSlots = () => D.EXPED.slotsFor(S);
+  const expedDur = m => m.dur * 3600e3 * (1 - (Dd.fx.logistic || 0));
+  function expedSend(mi, petId) {
+    const m = S.exped.missions[mi]; if (!m || m.taken) return false;
+    const slots = S.exped.slots; let si = -1;
+    for (let i = 0; i < expedSlots(); i++) if (!slots[i]) { si = i; break; }
+    if (si < 0) { emit('toast', { kind: 'bad', text: 'Aucun emplacement libre' }); return false; }
+    if (petId && (!petOwned(petId) || petId === S.pets.active || slots.some(s0 => s0 && s0.pet === petId))) return false;
+    m.taken = true; slots[si] = { mi, name: m.name, z: m.z, dur: m.dur, focus: m.focus, start: now(), end: now() + expedDur(m), pet: petId || null };
+    emit('expedSend', { slot: si }); return true;
+  }
+  function expedCollect(si) {
+    const sl = S.exped.slots[si]; if (!sl || now() < sl.end) return null;
+    const p = sl.pet && petOwned(sl.pet);
+    const mult = (1 + (p ? 0.25 + p.lvl * 0.02 : 0)) * (1 + (Dd.fx.logistic || 0)) * (sl.z === weeklyZone() ? 1.25 : 1);
+    const h = sl.dur, g = Math.max(1, Math.min(S.bestG, (sl.z + 1) * 10));
+    const out = { gold: 0, mats: 0, keys: 0, eggs: 0, items: [] };
+    const fo = sl.focus;
+    out.gold = gainGold(BAL.mGold(g) * 90 * h * mult * (fo === 'gold' ? 3 : 1), true);
+    out.mats = Math.round(3 * h * mult * (fo === 'mats' ? 3 : 1)); S.mats[sl.z] += out.mats;
+    out.keys = fo === 'keys' ? Math.max(1, Math.floor(h / 3)) : (Math.random() < 0.08 * h ? 1 : 0); S.keys += out.keys;
+    out.eggs = (fo === 'eggs' ? Math.random() < Math.min(1, 0.12 * h * mult) : Math.random() < 0.02 * h) ? 1 : 0; S.eggs += out.eggs;
+    const nItems = fo === 'items' ? Math.ceil(h / 2) : (h >= 6 ? 1 : 0);
+    for (let i = 0; i < nItems; i++) { const it = lootItem(g, rollRarity(Dd.mf + 80 + 20 * h, 1, 2), 'normal', sl.z); out.items.push(it); addItem(it, 'exped'); }
+    S.exped.slots[si] = null; S.stats.expeds = (S.stats.expeds || 0) + 1; contractTrack('exped');
+    emit('expedDone', out); return out;
+  }
+
+  // ---------------- profile cosmetics (unlocks are pure functions of the save)
+  function profileUnlocks(s = S) {
+    const av = Object.keys(CLASSES).map(c => 'c:' + c);
+    for (const id in s.bestiary || {}) if (s.bestiary[id] >= D.AVATAR_KILLS && MONSTERS[id]) av.push('m:' + id);
+    for (const id in (s.pets || {}).owned || {}) av.push('p:' + id);
+    return { avatars: av, frames: D.FRAMES.filter(f => f.test(s)).map(f => f.id), badges: D.BADGES.filter(b => b.test(s)).map(b => b.id), titles: D.TITLES.filter(t => t.test(s)).map(t => t.id) };
+  }
+  function setProfile(k, v) {
+    const u = profileUnlocks();
+    if (k === 'avatar' && !u.avatars.includes(v)) return false;
+    if (k === 'frame' && !u.frames.includes(v)) return false;
+    if (k === 'badge' && !u.badges.includes(v)) return false;
+    if (k === 'title' && v && !u.titles.includes(v)) return false;
+    if (k === 'bio') v = String(v || '').replace(/[<>\u0000-\u001f]/g, '').slice(0, 80);
+    S.profile[k] = v; emit('profile', { k }); return true;
+  }
+
+  // internal listener: contracts follow game events
+  on((t, p) => {
+    switch (t) {
+      case 'kill': contractTrack('kills'); if (p.mob.kind === 'elite') contractTrack('elites'); if (p.mob.kind === 'boss') contractTrack('bosses'); break;
+      case 'dmg': if (p.to === 'mob' && p.crit) contractTrack('crits'); break;
+      case 'cast': contractTrack('casts'); break;
+      case 'upgrade': contractTrack('upgrades'); break;
+      case 'dungeonEnd': if (p.win) contractTrack('dungeon'); break;
+      case 'petFeed': contractTrack('feed'); break;
+      case 'worldBossEnd': contractTrack('worldboss'); break;
+    }
+  });
+
   // ------------------------------------------------------------------ main tick
   function tick(dt) {
     if (!C) return;
@@ -720,11 +979,14 @@ const Engine = (() => {
     if (h.frost > 0) h.frost -= dt;
     tickDots(h.dots, dt, d => hurtHero(d.v, d.type));
     if (h.dead) return;
-    h.hp = Math.min(Dd.maxHp, h.hp + Dd.maxHp * Dd.regen / 100 * dt * (C.mob && !C.mob.dead ? 1 : 6));
+    h.hp = Math.min(Dd.maxHp, h.hp + Dd.maxHp * Dd.regen / 100 * dt * (C.mob && !C.mob.dead ? 1 : 6) * (Dd.fx.second && h.hp < Dd.maxHp * 0.5 ? 1 + Dd.fx.second : 1));
+    if (!C.dayAt || S.stats.playTime > C.dayAt) { C.dayAt = S.stats.playTime + 10; refreshDaily(); refreshExped(); }
+    petTick(dt);
 
     // timers for special modes
     if (C.mode === 'dungeon') { C.dungeon.t -= dt; if (C.dungeon.t <= 0) { finishDungeon(false); return; } }
     if (C.mode === 'worldboss' && C.wb) { C.wb.t -= dt; if (C.wb.t <= 0) { finishWorldBoss(false); return; } }
+    if (C.mode === 'tower' && C.tower && C.mob && !C.mob.dead && C.mob.walkT <= 0) { C.tower.t -= dt; if (C.tower.t <= 0) { finishTower('time'); return; } }
 
     const mob = C.mob;
     if (!mob || mob.dead) {
@@ -789,14 +1051,14 @@ const Engine = (() => {
     return { ttk, ok };
   }
   function offline(seconds) {
-    const capH = Math.min(S.settings.offlineCap, BAL.offlineBaseHours + tal('nomad') * 2);
+    const capH = Math.min(S.settings.offlineCap, BAL.offlineBaseHours + tal('nomad') * 2) + (Dd.fx.nomad || 0);
     const t = Math.min(seconds, capH * 3600);
     if (t < 30) return null;
     let g = isBossStage(S.g) ? S.g - 1 : S.g;
     let est = estimateFarm(g);
     while (!est.ok && g > 1) { g--; if (isBossStage(g)) g--; est = estimateFarm(Math.max(1, g)); }
     g = Math.max(1, g);
-    const kills = Math.floor(t / (est.ttk + BAL.respawn + 0.3));
+    const kills = Math.floor(t / (est.ttk + BAL.respawn + 0.3) * (1 + 0.04 * (Dd.fx.nomad || 0)));
     const lv0 = S.level;
     const goldG = gainGold(BAL.mGold(g) * kills);
     const xpG = gainXp(BAL.mXp(g) * kills);
@@ -882,7 +1144,7 @@ const Engine = (() => {
   function ascend(newCls) {
     const gain = soulsPreview(); if (gain <= 0) return false;
     S.souls += gain; S.ascensions++;
-    const keep = { name: S.name, souls: S.souls, talents: S.talents, ascensions: S.ascensions, ach: S.ach, stats: S.stats, bestiary: S.bestiary, collection: S.collection, uniques: S.uniques, setsFound: S.setsFound, gems: S.gems, keys: S.keys, mats: S.mats, quests: S.quests, settings: S.settings, bestG: S.bestG, zonesSeen: S.zonesSeen, unlocked: S.unlocked, worldBossNext: S.worldBossNext, itemSeq: S.itemSeq, seenTips: S.seenTips, potions: S.potions, bagUp: S.bagUp, gatherUp: S.gatherUp, created: S.created };
+    const keep = { name: S.name, souls: S.souls, talents: S.talents, ascensions: S.ascensions, ach: S.ach, stats: S.stats, bestiary: S.bestiary, collection: S.collection, uniques: S.uniques, setsFound: S.setsFound, gems: S.gems, keys: S.keys, mats: S.mats, quests: S.quests, settings: S.settings, bestG: S.bestG, zonesSeen: S.zonesSeen, unlocked: S.unlocked, worldBossNext: S.worldBossNext, itemSeq: S.itemSeq, pets: S.pets, eggs: S.eggs, eggZones: S.eggZones, daily: S.daily, login: S.login, tower: S.tower, exped: S.exped, profile: S.profile, seenTips: S.seenTips, potions: S.potions, bagUp: S.bagUp, gatherUp: S.gatherUp, created: S.created };
     const cls = newCls || S.cls;
     S = Object.assign(newState(S.name, cls), keep);
     S.skillPts = tal('mastery');
@@ -907,8 +1169,8 @@ const Engine = (() => {
   }
 
   // ------------------------------------------------------------------ init / persistence helpers
-  function load(state) { S = migrate(state); refillQuests(); recompute(); startCombat(); return S; }
-  function create(name, cls) { S = newState(name, cls); S.skills[CLASSES[cls].skills[0].id] = 1; refillQuests(); recompute(); startCombat(); return S; }
+  function load(state) { S = migrate(state); refillQuests(); recompute(); startCombat(); refreshDaily(); refreshExped(); towerSeasonFix(); return S; }
+  function create(name, cls) { S = newState(name, cls); S.skills[CLASSES[cls].skills[0].id] = 1; refillQuests(); recompute(); startCombat(); refreshDaily(); refreshExped(); towerSeasonFix(); return S; }
   function serialize() { S.lastSave = now(); return JSON.stringify(S); }
 
   return {
@@ -920,6 +1182,9 @@ const Engine = (() => {
     equipFromInv, unequip, sellItem, sellBelow, findItem, upgradeItem, fuse, fuseCost, enchant, craft, buy,
     startDungeon, startWorldBoss, offline, questState, claimQuest, refillQuests, checkAch,
     soulsPreview, ascend, buyTalent, train, trainCost, tal, boostActive, makeItem, rollRarity, addItem, startCombat,
+    dayKey, seasonKey, weeklyZone, mRank, masterySpent, masteryCanUp, masteryUp, masteryReset, masteryResetCost,
+    hatchEgg, petFeed, petFeedCost, petSetActive, petOwned, refreshDaily, claimContract, claimDailyChest, claimLogin, contractGold,
+    startTower, finishTower, towerStartFloor, towerZone, refreshExped, expedSlots, expedDur, expedSend, expedCollect, profileUnlocks, setProfile,
   };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;

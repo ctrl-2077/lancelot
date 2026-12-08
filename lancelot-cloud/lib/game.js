@@ -46,6 +46,23 @@ function summarize(save, now) {
     level: save.level | 0, bestG: save.bestG | 0, maxG: save.maxG | 0, ascensions: save.ascensions | 0,
     soulsTotal: (save.souls || 0) + soulsSpent(save.talents || {}), gems: save.gems || 0,
     playTime: st.playTime || 0, kills: st.kills || 0, cls: save.cls, savedAt: now,
+    towerBest: ((save.tower || {}).best) | 0, towerSeason: String((save.tower || {}).season || ''), towerSeasonBest: ((save.tower || {}).sbest) | 0,
+  };
+}
+
+// Public profile stored with the account: only cosmetics the save really unlocked are kept
+function profileOf(save) {
+  const p = save.profile || {}, u = Engine.profileUnlocks(save);
+  const bio = String(p.bio || '').replace(/[<>\u0000-\u001f]/g, '').slice(0, 80);
+  return {
+    avatar: u.avatars.includes(p.avatar) ? p.avatar : 'c:' + save.cls,
+    frame: u.frames.includes(p.frame) ? p.frame : 'basic',
+    badge: u.badges.includes(p.badge) ? p.badge : '',
+    title: u.titles.includes(p.title) ? p.title : '',
+    bio,
+    stats: { kills: (save.stats || {}).kills | 0, bosses: (save.stats || {}).bosses | 0, dungeons: (save.stats || {}).dungeons | 0, worldboss: (save.stats || {}).worldboss | 0,
+      uniques: Object.keys(save.uniques || {}).length, pets: Object.keys((save.pets || {}).owned || {}).length, ach: Object.keys(save.ach || {}).length, sets: DATA.setsDone(save) },
+    pet: (save.pets || {}).active || null,
   };
 }
 
@@ -96,12 +113,17 @@ function validate(save, prev, ctx) {
     const talents = save.talents || {};
     for (const t of DATA.TALENTS) if ((talents[t.id] || 0) > t.max) R.push(`Talent ${t.name} au-delà du maximum.`);
     const ranks = cls.skills.reduce((a, sk) => a + ((save.skills || {})[sk.id] || 0), 0) + (save.passive || 0);
-    if (ranks + save.skillPts > save.level + (talents.mastery || 0) + 1) R.push('Points de compétence en trop.');
+    let mSpent = 0;
+    for (const nd of DATA.MASTERY) { const r = (save.mastery || {})[nd.id] || 0; if (!Number.isInteger(r) || r < 0 || r > nd.max) { R.push('Maîtrise invalide.'); break; } for (let k = 0; k < r; k++) mSpent += DATA.masteryCost(nd, k); }
+    if (ranks + mSpent + save.skillPts > save.level + (talents.mastery || 0) + 1) R.push('Points de compétence en trop.');
+    for (const id in ((save.pets || {}).owned || {})) { const o = save.pets.owned[id]; if (!DATA.PETS.some(p => p.id === id) || !Number.isInteger(o.lvl) || o.lvl < 1 || o.lvl > DATA.PET_MAX || !Number.isInteger(o.stars) || o.stars < 1 || o.stars > 5) { R.push('Familier invalide.'); break; } }
     const alloc = Object.values(save.alloc || {}).reduce((a, v) => a + (num(v) ? v : 1e9), 0);
     if (alloc + save.statPts > (save.level - 1) * DATA.BAL.statPointsPerLevel) R.push('Points de caractéristique en trop.');
   }
 
-  // Rate checks against the last accepted save (light validation, generous margins)
+  // Rate checks against the last accepted save (light validation, generous margins).
+  // They are "soft": a legit player can trip them (clock change, long offline session), so they never flag an account.
+  const hardCount = R.length;
   const cur = summarize(save, ctx.now);
   const elapsedSec = Math.max(0, (ctx.now - prev.savedAt) / 1000);
   const elapsedMin = elapsedSec / 60;
@@ -115,6 +137,8 @@ function validate(save, prev, ctx) {
   const soulCap = Math.max(0, dAsc) * DATA.BAL.souls(Math.max(cur.bestG, prev.bestG)) + 1;
   if (cur.soulsTotal - prev.soulsTotal > soulCap) R.push('Éclats d\'âme impossibles.');
   if (cur.gems - prev.gems > 200 + elapsedMin * 3 + (ctx.gemGrants || 0)) R.push('Gain de gemmes impossible.');
+  if (cur.towerBest - (prev.towerBest || 0) > 15 + elapsedMin * 3) R.push('Progression dans la Tour trop rapide.');
+  R.hard = R.slice(0, hardCount);
   return R;
 }
 
@@ -122,4 +146,4 @@ function baselineSummary(now) {
   return { level: 1, bestG: 1, maxG: 1, ascensions: 0, soulsTotal: 0, gems: 0, playTime: 0, kills: 0, cls: null, savedAt: now };
 }
 
-module.exports = { DATA, Engine, analyze, summarize, validate, baselineSummary, damageCeiling, POWER_REF_STAGE };
+module.exports = { profileOf, DATA, Engine, analyze, summarize, validate, baselineSummary, damageCeiling, POWER_REF_STAGE };

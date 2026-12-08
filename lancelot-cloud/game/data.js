@@ -518,8 +518,152 @@ const DATA = (() => {
     codex: { test: s => s.stats.kills >= 25, hint: 'Vaincre 25 monstres' },
     worldboss: { test: s => s.maxG > 30, hint: 'Vaincre Malakar le Liche' },
     ascension: { test: s => s.maxG > 40 || s.ascensions > 0, hint: 'Vaincre le Wendigo' },
+    tower: { test: s => s.maxG > 30 || s.ascensions > 0, hint: 'Vaincre Malakar le Liche' },
+    pets: { test: s => s.maxG > 10 || s.ascensions > 0, hint: 'Vaincre le premier boss' },
   };
 
-  return { TRAINING, RARITIES, SLOTS, ICONS, ICON16, X, FX, STATK, SETS, UNIQUES, UI_ICONS, BASES, PREFIX, SUFFIX, AFFIXES, STATS, CLASSES, MONSTERS, ZONES, BOSS_MECH, ELITE_AFFIX, BAL, SHOP, TALENTS, QUESTS, ACH, UNLOCKS, pct };
+  // ================================================================== v1.1 — mastery, daily, tower, pets, expeditions, profile
+  // Mastery tree: 4 branches, one node per row; row r needs 5*r points spent in the branch (capstone: 30)
+  const MASTERY_BR = [
+    { id: 'war', name: 'Guerre', color: '#ff7a5a', icon: X(13) },
+    { id: 'sur', name: 'Survie', color: '#6fd38a', icon: X(197) },
+    { id: 'for', name: 'Fortune', color: '#ffd76a', icon: X(892) },
+    { id: 'arc', name: 'Arcanes', color: '#b48cff', icon: X(144) },
+  ];
+  const pc = v => `${String(+(v).toFixed(2)).replace('.', ',')} %`;
+  const MASTERY = [
+    { id: 'w1', br: 'war', row: 0, max: 10, name: 'Tranchant', icon: X(3), st: { dmg: 3 }, d: r => `+${pc(3 * r)} de dégâts.` },
+    { id: 'w2', br: 'war', row: 1, max: 10, name: 'Précision mortelle', icon: X(540), st: { critD: 8 }, d: r => `+${pc(8 * r)} de dégâts critiques.` },
+    { id: 'w3', br: 'war', row: 2, max: 8, name: 'Enchaînement', icon: X(4), fx: { combo: 0.5 }, nw: 1, d: r => `Chaque coup consécutif sur le même ennemi ajoute +${pc(0.5 * r)} de dégâts (jusqu'à 20 fois).` },
+    { id: 'w4', br: 'war', row: 3, max: 5, name: 'Hémorragie', icon: X(16), fx: { bleed: 0.08 }, nw: 1, d: r => `Les critiques font saigner : ${pc(8 * r)} des dégâts du coup sur 3 s.` },
+    { id: 'w5', br: 'war', row: 4, max: 5, name: 'Surpuissance', icon: X(61), fx: { overkill: 0.1 }, nw: 1, d: r => `${pc(10 * r)} des dégâts en trop passent sur l'ennemi suivant.` },
+    { id: 'w6', br: 'war', row: 5, max: 1, cost: 10, name: 'Fureur du champion', icon: X(205), fx: { fury: 1 }, nw: 1, d: () => `Un coup sur dix inflige des dégâts triplés.` },
+    { id: 's1', br: 'sur', row: 0, max: 10, name: 'Endurance', icon: X(200), st: { hpPct: 4 }, d: r => `+${pc(4 * r)} de vie maximale.` },
+    { id: 's2', br: 'sur', row: 1, max: 10, name: 'Garde', icon: X(223), st: { armorPct: 6 }, d: r => `+${pc(6 * r)} d'armure.` },
+    { id: 's3', br: 'sur', row: 2, max: 8, name: 'Second souffle', icon: X(867), fx: { second: 0.25 }, nw: 1, d: r => `Sous 50 % de vie, régénération augmentée de ${pc(25 * r)}.` },
+    { id: 's4', br: 'sur', row: 3, max: 5, name: 'Riposte', icon: X(198), fx: { riposte: 0.2 }, nw: 1, d: r => `Chaque esquive déclenche une contre-attaque à ${pc(20 * r)} des dégâts.` },
+    { id: 's5', br: 'sur', row: 4, max: 5, name: 'Rempart', icon: X(204), fx: { rampart: 0.04 }, nw: 1, d: r => `−${pc(4 * r)} de dégâts subis des élites et des boss.` },
+    { id: 's6', br: 'sur', row: 5, max: 1, cost: 10, name: 'Égide', icon: X(199), fx: { aegis: 0.2 }, nw: 1, d: () => `Un bouclier de 20 % de la vie protège le héros au début de chaque combat.` },
+    { id: 'f1', br: 'for', row: 0, max: 10, name: 'Bourse', icon: X(168), st: { gold: 6 }, d: r => `+${pc(6 * r)} d'or trouvé.` },
+    { id: 'f2', br: 'for', row: 1, max: 10, name: 'Sagesse', icon: X(870), st: { xp: 5 }, d: r => `+${pc(5 * r)} d'expérience.` },
+    { id: 'f3', br: 'for', row: 2, max: 8, name: 'Œil du trésor', icon: X(545), st: { mf: 8 }, d: r => `+${8 * r} de découverte d'objets rares.` },
+    { id: 'f4', br: 'for', row: 3, max: 5, name: 'Flair', icon: X(166), fx: { keys: 0.04 }, nw: 1, d: r => `+${pc(4 * r)} de chances qu'un boss lâche une clé de donjon.` },
+    { id: 'f5', br: 'for', row: 4, max: 5, name: 'Nomade', icon: X(266), fx: { nomad: 1 }, nw: 1, d: r => `Progression hors ligne : +${r} h de durée maximale et +${pc(4 * r)} de gains.` },
+    { id: 'f6', br: 'for', row: 5, max: 1, cost: 10, name: 'Midas', icon: X(869), fx: { midas: 0.01 }, nw: 1, d: () => `1 % de chances par monstre vaincu de toucher un jackpot de 50 fois son or.` },
+    { id: 'a1', br: 'arc', row: 0, max: 10, name: 'Méditation', icon: X(128), st: { cdr: 2 }, d: r => `−${pc(2 * r)} de temps de recharge.` },
+    { id: 'a2', br: 'arc', row: 1, max: 10, name: 'Arcanes', icon: X(131), st: { skillPow: 0.05 }, d: r => `+${pc(5 * r)} de puissance des compétences.` },
+    { id: 'a3', br: 'arc', row: 2, max: 8, name: 'Lien animal', icon: X(888), fx: { petDmg: 0.12 }, nw: 1, d: r => `+${pc(12 * r)} de dégâts du familier.` },
+    { id: 'a4', br: 'arc', row: 3, max: 5, name: 'Logistique', icon: X(878), fx: { logistic: 0.06 }, nw: 1, d: r => `Expéditions ${pc(6 * r)} plus courtes et ${pc(6 * r)} plus rentables.` },
+    { id: 'a5', br: 'arc', row: 4, max: 5, name: 'Ascète de la Tour', icon: X(146), fx: { tower: 0.05 }, nw: 1, d: r => `Dans la Tour : +${pc(5 * r)} de dégâts et de vie.` },
+    { id: 'a6', br: 'arc', row: 5, max: 1, cost: 10, name: 'Archimage', icon: X(143), fx: { archmage: 0.15 }, nw: 1, d: () => `15 % de chances qu'une compétence lancée ne se recharge pas.` },
+  ];
+  const masteryCost = (n, rank) => n.cost || (n.row + 1);
+
+  // Daily contracts: 3 per day; "n" scales with the hero
+  const CONTRACTS = [
+    { id: 'kills', t: 'kills', name: 'Nettoyage', d: n => `Vaincre ${n} monstres`, n: s => 150 + Math.min(350, s.level * 2) },
+    { id: 'elites', t: 'elites', name: 'Têtes couronnées', d: n => `Vaincre ${n} élites`, n: () => 6 },
+    { id: 'bosses', t: 'bosses', name: 'Chasse au boss', d: n => `Vaincre ${n} boss`, n: () => 3 },
+    { id: 'crits', t: 'crits', name: 'Coups de maître', d: n => `Infliger ${n} coups critiques`, n: () => 250 },
+    { id: 'casts', t: 'casts', name: 'Arts du combat', d: n => `Lancer ${n} compétences`, n: () => 40 },
+    { id: 'upgrades', t: 'upgrades', name: 'Le forgeron', d: n => `Améliorer ${n} objets à la Forge`, n: () => 3, need: s => s.unlocked.forge },
+    { id: 'dungeon', t: 'dungeon', name: 'Pilleur de cryptes', d: n => `Terminer ${n} donjon`, n: () => 1, need: s => s.unlocked.dungeons && s.bestG > 10 },
+    { id: 'tower', t: 'tower', name: 'Ascension', d: n => `Franchir ${n} étages de la Tour`, n: () => 3, need: s => s.unlocked.tower },
+    { id: 'feed', t: 'feed', name: 'Soigneur', d: n => `Nourrir un familier ${n} fois`, n: () => 2, need: s => Object.keys((s.pets || {}).owned || {}).length > 0 },
+    { id: 'exped', t: 'exped', name: 'Intendant', d: n => `Terminer ${n} expédition`, n: () => 1, need: s => s.unlocked.pets },
+    { id: 'wb', t: 'worldboss', name: 'Tueur de dragon', d: n => `Affronter Azhul ${n} fois`, n: () => 1, need: s => s.unlocked.worldboss },
+  ];
+  // 7-day login calendar (missing a day restarts at day 1)
+  const LOGIN = [
+    { gold: 80, txt: 'Bourse d\'or' }, { potions: 2, txt: '2 potions' }, { keys: 1, txt: 'Clé de donjon' }, { gems: 15, txt: '15 gemmes' },
+    { eggs: 1, txt: 'Œuf de familier' }, { gems: 25, txt: '25 gemmes' }, { chest: 4, txt: 'Coffre légendaire' },
+  ];
+
+  // Infinite tower: one fight per floor, boss every 10 floors, season leaderboard
+  const TOWER = { time: 30, g: f => Math.round(3 + f * 1.5), heal: 0.3, scenes: [2, 6, 7, 8], unlockG: 31 };
+
+  // Pets: RPG-sheet creatures; bonus per level, +20 % per extra star
+  const PETS = [
+    { id: 'sylv', name: 'Dragonnet sylvestre', s: Q('dragons', 1), bonus: 'gold', base: 4, per: 1.2, lore: 'Il déniche les pièces tombées dans la mousse.' },
+    { id: 'raptor', name: 'Raptor véloce', s: Q('dinos', 5), bonus: 'aspd', base: 3, per: 0.6, lore: 'Il court devant vous et vous presse d\'aller plus vite.' },
+    { id: 'ankylo', name: 'Petit ankylo', s: Q('dinos', 1), bonus: 'hpPct', base: 4, per: 1, lore: 'Une carapace sur pattes, toujours entre vous et le danger.' },
+    { id: 'ptero', name: 'Ptérodon', s: Q('dinos', 4), bonus: 'mf', base: 6, per: 2, lore: 'De là-haut, il repère les coffres que vous ne voyez pas.' },
+    { id: 'azure', name: 'Dragonnet d\'azur', s: Q('dragons', 7), bonus: 'critC', base: 1, per: 0.2, lore: 'Il siffle juste avant que vous ne frappiez le point faible.' },
+    { id: 'ember', name: 'Wyverne de braise', s: Q('dragons', 5), bonus: 'dmg', base: 4, per: 1, lore: 'Elle crache sur tout ce que vous frappez. Par solidarité.' },
+    { id: 'frost', name: 'Drakonide de givre', s: Q('dragons', 0), bonus: 'armorPct', base: 5, per: 1.5, lore: 'Sa présence suffit à geler les lames ennemies.' },
+    { id: 'spitter', name: 'Dilopho', s: Q('dinos', 6), bonus: 'xp', base: 4, per: 1.2, lore: 'Il apprend vite et il vous apprend à apprendre.' },
+    { id: 'king', name: 'Prince écarlate', s: Q('dragons', 2), bonus: 'skillPow', base: 0.04, per: 0.012, rare: true, lore: 'L\'héritier d\'Azhul a choisi son camp : le vôtre.' },
+  ];
+  const PET_MAX = 30;
+  const petValue = (p, lvl, stars) => (p.base + p.per * lvl) * (1 + 0.2 * ((stars || 1) - 1));
+  const petFeedCost = (lvl, bestG) => Math.round(2.2 * Math.pow(1.16, Math.max(5, bestG)) * 60 * Math.pow(1.35, lvl));
+
+  // Expeditions: 4 missions a day, real time (keeps running while the game is closed)
+  const EXPED = {
+    names: ['Patrouille', 'Reconnaissance', 'Convoi marchand', 'Chasse aux reliques', 'Cartographie', 'Ravitaillement', 'Pèlerinage', 'Escorte royale'],
+    durs: [1, 3, 6, 12],
+    focus: { gold: 'Or', mats: 'Matériaux', items: 'Équipement', keys: 'Clés', eggs: 'Œufs' },
+    slotsFor: s => 1 + (s.level >= 60 ? 1 : 0) + (s.ascensions >= 1 ? 1 : 0),
+  };
+
+  // Weekly cursed region and rare bounties
+  const WEEKLY = { hp: 1.5, atk: 1.3, loot: 2 };
+  const BOUNTY = { chance: 1 / 300, hp: 4, gold: 10 };
+
+  // Profile cosmetics. Every unlock reads the save only, so the server can check it.
+  const uniqCount = s => Object.keys(s.uniques || {}).length;
+  const petCount = s => Object.keys((s.pets || {}).owned || {}).length;
+  const setsDone = s => Object.keys(SETS).filter(id => SLOTS.every(sl => (s.setsFound || {})[id + ':' + sl.id])).length;
+  const FRAMES = [
+    { id: 'basic', name: 'Simple', css: 'basic', test: () => true, hint: '' },
+    { id: 'wood', name: 'Chêne', css: 'wood', test: s => s.level >= 10, hint: 'Niveau 10' },
+    { id: 'green', name: 'Lisière', img: 'fr_green', test: s => s.bestG > 20, hint: 'Atteindre le Donjon maudit' },
+    { id: 'orange', name: 'Braise', img: 'fr_orange', test: s => s.bestG > 50, hint: 'Atteindre le Marais' },
+    { id: 'cyan', name: 'Azur', img: 'fr_cyan', test: s => s.ascensions >= 1, hint: 'Une Ascension' },
+    { id: 'purple', name: 'Arcane', img: 'fr_purple', test: s => uniqCount(s) >= 3, hint: '3 légendaires uniques' },
+    { id: 'green2', name: 'Sylve royale', img: 'fr_green2', test: s => ((s.tower || {}).best || 0) >= 20, hint: 'Étage 20 de la Tour' },
+    { id: 'orange2', name: 'Fournaise', img: 'fr_orange2', test: s => (s.stats || {}).worldboss >= 10, hint: 'Affronter Azhul 10 fois' },
+    { id: 'cyan2', name: 'Givre', img: 'fr_cyan2', test: s => petCount(s) >= 5, hint: '5 familiers' },
+    { id: 'purple2', name: 'Astral', img: 'fr_purple2', test: s => s.ascensions >= 5, hint: '5 Ascensions' },
+    { id: 'cyan3', name: 'Céleste', img: 'fr_cyan3', test: s => s.bestG > 90, hint: 'Atteindre la Dimension céleste' },
+    { id: 'purple3', name: 'Néant', img: 'fr_purple3', test: s => ((s.tower || {}).best || 0) >= 60, hint: 'Étage 60 de la Tour' },
+  ];
+  const BADGES = [
+    { id: '', name: 'Aucun', test: () => true, hint: '' },
+    { id: 'red', name: 'Écu de sang', img: 'bd_red', test: s => (s.stats || {}).kills >= 10000, hint: '10 000 monstres' },
+    { id: 'green', name: 'Écu sylvestre', img: 'bd_green', test: s => setsDone(s) >= 1, hint: 'Un ensemble complet' },
+    { id: 'blue', name: 'Écu d\'azur', img: 'bd_blue', test: s => Object.keys(s.ach || {}).length >= 20, hint: '20 succès' },
+    { id: 'grey', name: 'Écu de fer', img: 'bd_grey', test: s => (s.stats || {}).dungeons >= 25, hint: '25 donjons' },
+    { id: 'wred', name: 'Ailes de braise', img: 'bd_wred', test: s => s.ascensions >= 3, hint: '3 Ascensions' },
+    { id: 'wblue', name: 'Ailes célestes', img: 'bd_wblue', test: s => ((s.tower || {}).best || 0) >= 100, hint: 'Étage 100 de la Tour' },
+  ];
+  const TITLES = [
+    { id: 'novice', name: 'Écuyer', test: () => true, hint: 'Toujours disponible' },
+    { id: 'slayer', name: 'Pourfendeur', test: s => (s.stats || {}).kills >= 5000, hint: '5 000 monstres' },
+    { id: 'reaper', name: 'Faucheur', test: s => (s.stats || {}).kills >= 50000, hint: '50 000 monstres' },
+    { id: 'bossbane', name: 'Fléau des tyrans', test: s => (s.stats || {}).bosses >= 100, hint: '100 boss' },
+    { id: 'crypt', name: 'Pilleur de cryptes', test: s => (s.stats || {}).dungeons >= 10, hint: '10 donjons' },
+    { id: 'smith', name: 'Maître forgeron', test: s => (s.stats || {}).upMax >= 10, hint: 'Un objet +10' },
+    { id: 'midas', name: 'Main de Midas', test: s => (s.stats || {}).goldTotal >= 1e7, hint: '10 M d\'or gagnés' },
+    { id: 'relic', name: 'Chasseur de reliques', test: s => uniqCount(s) >= 5, hint: '5 légendaires uniques' },
+    { id: 'setter', name: 'Collectionneur', test: s => setsDone(s) >= 1, hint: 'Un ensemble complet' },
+    { id: 'tower20', name: 'Grimpeur', test: s => ((s.tower || {}).best || 0) >= 20, hint: 'Étage 20 de la Tour' },
+    { id: 'tower50', name: 'Maître de la Tour', test: s => ((s.tower || {}).best || 0) >= 50, hint: 'Étage 50 de la Tour' },
+    { id: 'beasts', name: 'Ami des bêtes', test: s => petCount(s) >= 5, hint: '5 familiers' },
+    { id: 'beastlord', name: 'Seigneur des bêtes', test: s => petCount(s) >= PETS.length, hint: 'Tous les familiers' },
+    { id: 'traveler', name: 'Grand voyageur', test: s => s.bestG > 90, hint: 'Atteindre la Dimension céleste' },
+    { id: 'reborn', name: 'Ressuscité', test: s => s.ascensions >= 1, hint: 'Une Ascension' },
+    { id: 'immortal', name: 'Immortel', test: s => s.ascensions >= 5, hint: '5 Ascensions' },
+    { id: 'dragon', name: 'Tueur de dragons', test: s => (s.stats || {}).worldboss >= 25, hint: 'Affronter Azhul 25 fois' },
+    { id: 'loyal', name: 'Fidèle du royaume', test: s => ((s.login || {}).total || 0) >= 14, hint: '14 jours de connexion' },
+    { id: 'contract', name: 'Mercenaire', test: s => ((s.stats || {}).contracts || 0) >= 30, hint: '30 contrats' },
+    { id: 'explorer', name: 'Explorateur', test: s => ((s.stats || {}).expeds || 0) >= 20, hint: '20 expéditions' },
+    { id: 'hunter', name: 'Chasseur de primes', test: s => ((s.stats || {}).bounties || 0) >= 5, hint: '5 primes' },
+    { id: 'master', name: 'Grand maître', test: s => Object.values(s.mastery || {}).reduce((a, v) => a + v, 0) >= 100, hint: '100 rangs de maîtrise' },
+  ];
+  // Avatars: classes always; a monster after 25 victories; every pet owned
+  const AVATAR_KILLS = 25;
+  return { TRAINING, RARITIES, SLOTS, ICONS, ICON16, X, FX, STATK, SETS, UNIQUES, UI_ICONS, BASES, PREFIX, SUFFIX, AFFIXES, STATS, CLASSES, MONSTERS, ZONES, BOSS_MECH, ELITE_AFFIX, BAL, SHOP, TALENTS, QUESTS, ACH, UNLOCKS, pct,
+    MASTERY_BR, MASTERY, masteryCost, CONTRACTS, LOGIN, TOWER, PETS, PET_MAX, petValue, petFeedCost, EXPED, WEEKLY, BOUNTY, FRAMES, BADGES, TITLES, AVATAR_KILLS, setsDone };
 })();
 if (typeof module !== 'undefined') module.exports = DATA;

@@ -40,6 +40,9 @@ node admin.js show <pseudo>
 node admin.js ban|unban|unflag <pseudo>
 node admin.js reset-password <pseudo> <nouveau-mdp>
 node admin.js give-gems <pseudo> <n> [message]
+node admin.js why <pseudo>             # raison d'un refus / d'un compte masqué
+node admin.js mute|unmute <pseudo>     # chat
+node admin.js chat-clear
 node admin.js delete <pseudo>
 ```
 
@@ -51,6 +54,13 @@ node admin.js delete <pseudo>
 | Upstash Redis Free | ~500 000 commandes/mois, 256 Mo | Une synchro coûte ~13 commandes. Le jeu synchronise toutes les 5 min quand on joue, toutes les 20 min quand il tourne seul, et à la fermeture. Cela fait environ **100 heures de jeu cumulées par jour** pour l'ensemble des joueurs. Au-delà, Upstash bloque jusqu'au mois suivant ou passe en paiement à l'usage si vous l'activez. |
 
 Les quotas exacts sont affichés dans le tableau de bord Upstash (onglet *Usage*).
+
+## Fonctions en ligne (v1.1)
+
+- Profils publics (avatar, cadre, insigne, titre, devise) : le serveur ne garde que les cosmétiques réellement débloqués par la sauvegarde.
+- Amis : demandes, statut en ligne, cadeau quotidien (2 gemmes + 10 min d'or) livré dans les récompenses. 30 amis maximum.
+- Chat global : 100 derniers messages, 140 caractères, 1 message / 3 s, filtre de grossièretés, niveau 5 minimum. La lecture ne coûte qu'une commande Redis quand rien n'a changé.
+- Classement de la Tour infinie par saison.
 
 ## Sécurité
 
