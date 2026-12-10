@@ -1,0 +1,881 @@
+// ============================================================================
+// ENGINE — pure game logic (no DOM). Emits events consumed by render/ui.
+// ============================================================================
+const Engine = (() => {
+  const D = (typeof DATA !== 'undefined') ? DATA : require('./data.js');
+  const { BAL, RARITIES, SLOTS, CLASSES, MONSTERS, ZONES, AFFIXES, ICONS, BASES, PREFIX, SUFFIX } = D;
+  const SAVE_VERSION = 3;
+  const listeners = [];
+  const on = fn => listeners.push(fn);
+  const emit = (type, p = {}) => { for (const fn of listeners) { try { fn(type, p); } catch (e) { console.error('listener', type, e); } } };
+
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const rint = (a, b) => Math.floor(rnd(a, b + 1));
+  const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const now = () => Date.now();
+
+  const SUFX = ['', ' k', ' M', ' Md', ' B', ' Bd', ' T', ' Td', ' Q', ' Qd'];
+  function fmt(n) {
+    if (!isFinite(n)) return '∞';
+    const neg = n < 0; n = Math.abs(n);
+    let s;
+    if (n < 1000) s = n < 10 && n % 1 ? n.toFixed(1).replace('.', ',') : String(Math.floor(n));
+    else {
+      const e = Math.floor(Math.log10(n) / 3);
+      if (e < SUFX.length) { const v = n / Math.pow(1000, e); s = (v < 100 ? v.toFixed(v < 10 ? 2 : 1) : Math.floor(v)).toString().replace('.', ',') + SUFX[e]; }
+      else s = n.toExponential(2).replace('.', ',');
+    }
+    return (neg ? '−' : '') + s;
+  }
+  function fmtTime(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+    if (h) return `${h} h ${String(m).padStart(2, '0')} min`;
+    if (m) return `${m} min ${String(s).padStart(2, '0')} s`;
+    return `${s} s`;
+  }
+
+  // ------------------------------------------------------------------ state
+  let S = null;    // persistent state
+  let Dd = null;   // derived stats
+  let C = null;    // combat runtime
+
+  function newState(name, cls) {
+    return {
+      v: SAVE_VERSION, name: name || 'Lancelot', cls, created: now(), lastSave: now(), lastTick: now(),
+      level: 1, xp: 0, statPts: 0, alloc: { str: 0, def: 0, vit: 0, int: 0, luk: 0 },
+      skillPts: 0, skills: {}, passive: 0,
+      gold: 0, gems: 0, souls: 0, keys: 0, potions: 2, mats: ZONES.map(() => 0),
+      inv: [], equip: { weapon: null, helm: null, armor: null, boots: null, amulet: null, ring: null },
+      bagUp: 0, gatherUp: 0, itemSeq: 1, train: { atk: 0, hp: 0, gold: 0 },
+      g: 1, maxG: 1, bestG: 1, stageKills: 0, retreatUntil: 0,
+      autoPush: true, autoSkills: true, autoEquip: true, autoSell: 0, autoStat: false,
+      quests: { next: 0, active: [] }, ach: {},
+      stats: { kills: 0, bosses: 0, crits: 0, goldTotal: 0, fusions: 0, upMax: 0, dungeons: 0, worldboss: 0, found: -1, equips: 0, statSpent: 0, skillUps: 0, upgrades: 0, deaths: 0, playTime: 0 },
+      bestiary: {}, collection: {}, zonesSeen: { 0: 1 },
+      ascensions: 0, talents: {}, boosts: { xp: 0, gold: 0 },
+      worldBossNext: now() + 5 * 60 * 1000, keyRegenAt: now(),
+      gatherAcc: ZONES.map(() => 0),
+      unlocked: {}, seenTips: {},
+      settings: { sfx: 0.55, music: 0.25, offlineCap: 8, shake: true, flashes: true },
+    };
+  }
+
+  // Older saves: fill missing fields so a new version never breaks an old player
+  function migrate(s) {
+    const base = newState(s.name, s.cls);
+    const fill = (dst, src) => { for (const k in src) { if (dst[k] === undefined) dst[k] = src[k]; else if (src[k] && typeof src[k] === 'object' && !Array.isArray(src[k]) && typeof dst[k] === 'object') fill(dst[k], src[k]); } };
+    fill(s, base);
+    for (const it of [...(s.inv || []), ...Object.values(s.equip || {})]) if (it && it.ilvl < 1) it.ilvl = 1; // items from an old drop bug (level 0)
+    if (!Array.isArray(s.mats) || s.mats.length < ZONES.length) s.mats = ZONES.map((_, i) => (s.mats && s.mats[i]) || 0);
+    if (!Array.isArray(s.gatherAcc)) s.gatherAcc = ZONES.map(() => 0);
+    s.v = SAVE_VERSION;
+    return s;
+  }
+
+  // ------------------------------------------------------------------ zones & stages
+  const zoneIdx = g => Math.min(ZONES.length - 1, Math.floor((g - 1) / 10));
+  const stageOf = g => ((g - 1) % 10) + 1;
+  const isBossStage = g => stageOf(g) === 10;
+  const stageLabel = g => g > 90 ? `Abysse ${Math.floor((g - 91) / 10) + 1}-${stageOf(g)}` : `${zoneIdx(g) + 1}-${stageOf(g)}`;
+  const zoneCleared = z => S.bestG > (z + 1) * 10;
+
+  // ------------------------------------------------------------------ talents & achievements
+  const tal = id => (S.talents[id] || 0);
+  function achBonus() {
+    const b = { dmg: 0, hp: 0, gold: 0, xp: 0, mf: 0, critD: 0 };
+    for (const a of D.ACH) if (S.ach[a.id]) for (const k in a.bonus) b[k] += a.bonus[k];
+    // bestiary mastery: each monster with 100+ kills gives +0.5 % dmg
+    for (const id in S.bestiary) if (S.bestiary[id] >= 100) b.dmg += 0.5;
+    // collection: each slot×rarity discovered gives +0.4 % gold
+    b.gold += Object.keys(S.collection).length * 0.4;
+    return b;
+  }
+
+  // ------------------------------------------------------------------ derived stats
+  function itemMain(it) {
+    const r = RARITIES[it.rarity].mult, i = it.ilvl, up = 1 + 0.12 * it.up, q = it.q || 1;
+    switch (it.slot) {
+      case 'weapon': return { atk: BAL.itemAtk(i) * r * up * q };
+      case 'armor': return { hp: BAL.itemHp(i) * r * up * q, armor: BAL.itemDef(i) * r * up * q };
+      case 'helm': return { hp: BAL.itemHp(i) * 0.6 * r * up * q, armor: BAL.itemDef(i) * 0.5 * r * up * q };
+      case 'boots': return { hp: BAL.itemHp(i) * 0.35 * r * up * q, armor: BAL.itemDef(i) * 0.6 * r * up * q };
+      case 'amulet': return { dmg: 4 * r * up * q };
+      case 'ring': return { critC: 1.6 * r * up * q };
+    }
+    return {};
+  }
+
+  function computeStats(equipOverride) {
+    const cls = CLASSES[S.cls];
+    const eq = equipOverride || S.equip;
+    const L = S.level;
+    const st = {};
+    for (const k of ['str', 'def', 'vit', 'int', 'luk']) st[k] = cls.base[k] + cls.growth[k] * (L - 1) + (S.alloc[k] || 0);
+    const s = { atkFlat: 0, armor: 0, hpFlat: 0, dmg: 0, critC: 0, critD: 0, aspd: 0, hpPct: 0, gold: 0, xp: 0, ls: 0, mf: 0, cdr: 0, regen: 0, dodge: 0, skillPow: 0, armorPct: 0 };
+    for (const slot in eq) {
+      const it = eq[slot]; if (!it) continue;
+      const m = itemMain(it);
+      s.atkFlat += m.atk || 0; s.armor += m.armor || 0; s.hpFlat += m.hp || 0; s.dmg += m.dmg || 0; s.critC += m.critC || 0;
+      for (const a of it.affixes) {
+        if (st[a.k] !== undefined) st[a.k] += a.v * (1 + 0.06 * it.up); else s[a.k] += a.v * (1 + 0.06 * it.up);
+      }
+    }
+    if (S.passive) cls.passive.apply(s, S.passive);
+    const ab = achBonus();
+    const prim = st[cls.primary];
+    const baseAtk = (6 + L * 1.6) * cls.atkMult;
+    const tPow = Math.pow(1.2, tal('power')), tVig = Math.pow(1.2, tal('vigor'));
+    const out = { st };
+    out.atk = (baseAtk + s.atkFlat * cls.atkMult) * (1 + prim * 0.015) * (1 + (s.dmg + ab.dmg) / 100) * (1 + S.train.atk * 0.06) * tPow;
+    out.maxHp = (70 + L * 14 + st.vit * 8 + s.hpFlat) * cls.hpMult * (1 + st.vit * 0.005 + (s.hpPct + ab.hp) / 100) * (1 + S.train.hp * 0.06) * tVig;
+    out.armor = (s.armor + st.def * 1.5) * (1 + s.armorPct / 100);
+    out.critC = clamp(5 + st.luk * 0.1 + s.critC, 0, 75);
+    out.critD = 150 + st.luk * 0.3 + s.critD + ab.critD;
+    out.aspd = cls.aspd * (1 + clamp(s.aspd + tal('haste') * 4, 0, 200) / 100);
+    out.ls = clamp(s.ls, 0, 25);
+    out.dodge = clamp(s.dodge + st.luk * 0.04, 0, 40);
+    out.regen = 0.4 + s.regen;
+    out.skillPow = 1 + st.int * 0.005 + s.skillPow;
+    out.cdr = clamp(s.cdr + st.int * 0.05, 0, 40);
+    out.goldPct = st.luk * 0.5 + s.gold + ab.gold + tal('fortune') * 25 + S.train.gold * 4;
+    out.xpPct = s.xp + ab.xp + tal('wisdom') * 20;
+    out.mf = st.luk * 0.4 + s.mf + ab.mf + tal('luck') * 15;
+    return out;
+  }
+  function recompute() {
+    Dd = computeStats();
+    if (C && C.hero) C.hero.hp = Math.min(C.hero.hp, Dd.maxHp);
+    emit('stats');
+    return Dd;
+  }
+  const drAt = (armor, g) => clamp(armor / (armor + BAL.armorK(g)), 0, 0.8);
+  // Comparable power score used by auto-equip and tooltips
+  function powerOf(d, g) {
+    const off = d.atk * d.aspd * (1 + d.critC / 100 * (d.critD / 100 - 1)) * (1 + d.skillPow * 0.25);
+    const ehp = d.maxHp / (1 - drAt(d.armor, g)) / (1 - d.dodge / 100) * (1 + d.ls / 20);
+    return off * Math.sqrt(ehp);
+  }
+  function scoreWith(item) {
+    const eq = Object.assign({}, S.equip); eq[item.slot] = item;
+    return powerOf(computeStats(eq), S.g);
+  }
+  function compare(item) {
+    const cur = S.equip[item.slot];
+    const a = Dd, eq = Object.assign({}, S.equip); eq[item.slot] = item;
+    const b = computeStats(eq);
+    return { cur, before: a, after: b, delta: powerOf(b, S.g) / powerOf(a, S.g) - 1 };
+  }
+
+  // ------------------------------------------------------------------ items
+  function rollRarity(mf, minR = 0, boost = 1) {
+    const w = RARITIES.map((r, i) => i < minR ? 0 : r.w * Math.pow(1 + mf / 100, i / 2) * (i >= 2 ? boost : 1));
+    let t = w.reduce((a, b) => a + b, 0) * Math.random();
+    for (let i = 0; i < w.length; i++) { t -= w[i]; if (t <= 0) return i; }
+    return minR;
+  }
+  function makeItem(ilvl, rarity, slot, fam) {
+    slot = slot || pick(SLOTS).id;
+    if (slot === 'weapon') fam = fam || CLASSES[S.cls].weapon;
+    else fam = slot;
+    const tier = clamp(Math.floor((ilvl - 1) / 10), 0, 9);
+    const keys = Object.keys(AFFIXES);
+    const affixes = [];
+    const nAff = RARITIES[rarity].affixes;
+    const rm = RARITIES[rarity].mult;
+    while (affixes.length < nAff) {
+      const k = pick(keys); if (affixes.some(a => a.k === k)) continue;
+      affixes.push({ k, v: rollAffix(k, ilvl, rm) });
+    }
+    const base = BASES[fam][tier];
+    const pre = affixes.length ? PREFIX[affixes[0].k] : '';
+    const name = base + (pre ? ' ' + adjAgree(pre, base) : '') + SUFFIX[rarity];
+    const it = { id: S.itemSeq++, slot, fam, rarity, ilvl, up: 0, q: rnd(0.92, 1.08), name, affixes, icon: ICONS[fam][rarity], req: Math.max(1, Math.floor(ilvl * 0.85) - 2), isNew: true, lock: false };
+    const ck = slot + ':' + rarity;
+    if (!S.collection[ck]) { S.collection[ck] = 1; emit('collection', { item: it }); }
+    if (rarity > S.stats.found) S.stats.found = rarity;
+    return it;
+  }
+  function rollAffix(k, ilvl, rm) { const a = AFFIXES[k]; const v = a.v(ilvl) * rm * rnd(0.55, 1); return a.fmt === 'flat' ? Math.max(1, Math.round(v)) : Math.round(v * 10) / 10; }
+  // French adjective agreement (very small heuristic on the base noun)
+  const FEM = /^(Épée|Lame|Masse|Baguette|Dague|Capuche|Cotte|Cuirasse|Brigandine|Armure|Tunique|Couronne|Bague|Chevalière|Amulette|Torque|Étoile|Flamberge|Grèves|Bottes|Sandales|Solerets)/;
+  const PLUR = /^(Bottes|Sandales|Grèves|Solerets)/;
+  function adjAgree(adj, base) {
+    let a = adj;
+    if (FEM.test(base)) {
+      if (a.endsWith('eux')) a = a.slice(0, -1) + 'se'; else if (a.endsWith('if')) a = a.slice(0, -1) + 've';
+      else if (a.endsWith('el')) a += 'le'; else if (!a.endsWith('e')) a += 'e';
+    }
+    if (PLUR.test(base) && !a.endsWith('x')) a += 's';
+    return a;
+  }
+  const invCap = () => 30 + S.bagUp * 6;
+  function addItem(it, source) {
+    if (S.autoSell > 0 && it.rarity < S.autoSell) { const v = BAL.sellValue(it); gainGold(v, true); emit('autosold', { item: it, gold: v }); return null; }
+    if (S.autoEquip && canEquip(it) && scoreWith(it) > powerOf(Dd, S.g) * 1.0001) { const old = S.equip[it.slot]; doEquip(it); if (old) pushInv(old); emit('autoequip', { item: it, old }); return it; }
+    pushInv(it); return it;
+  }
+  function pushInv(it) {
+    if (S.inv.length >= invCap()) {
+      // full: sell the weakest unlocked item (could be the new one)
+      let worst = it, ws = scoreItemSimple(it);
+      for (const x of S.inv) if (!x.lock) { const sc = scoreItemSimple(x); if (sc < ws) { ws = sc; worst = x; } }
+      const v = BAL.sellValue(worst); gainGold(v, true);
+      if (worst !== it) { S.inv.splice(S.inv.indexOf(worst), 1); S.inv.push(it); }
+      emit('autosold', { item: worst, gold: v, full: true });
+      return;
+    }
+    S.inv.push(it);
+  }
+  const scoreItemSimple = it => (it.rarity + 1) * 1000 + it.ilvl * 10 + it.up;
+  const canEquip = it => S.level >= it.req;
+  function doEquip(it) {
+    S.equip[it.slot] = it; it.isNew = false; S.stats.equips++; recompute(); emit('equip', { item: it });
+  }
+  function equipFromInv(id) {
+    const i = S.inv.findIndex(x => x.id === id); if (i < 0) return false;
+    const it = S.inv[i]; if (!canEquip(it)) { emit('toast', { kind: 'bad', text: `Niveau ${it.req} requis` }); return false; }
+    S.inv.splice(i, 1); const old = S.equip[it.slot]; doEquip(it); if (old) S.inv.push(old); return true;
+  }
+  function unequip(slot) {
+    const it = S.equip[slot]; if (!it) return;
+    if (S.inv.length >= invCap()) { emit('toast', { kind: 'bad', text: 'Inventaire plein' }); return; }
+    S.equip[slot] = null; S.inv.push(it); recompute();
+  }
+  function sellItem(id) {
+    const i = S.inv.findIndex(x => x.id === id); if (i < 0) return 0;
+    const it = S.inv[i]; if (it.lock) return 0;
+    S.inv.splice(i, 1); const v = BAL.sellValue(it); gainGold(v, true); emit('sold', { item: it, gold: v }); return v;
+  }
+  function sellBelow(r) {
+    let total = 0, n = 0;
+    for (const it of S.inv.slice()) if (!it.lock && it.rarity <= r) { total += sellItem(it.id); n++; }
+    return { total, n };
+  }
+  function findItem(id) { return S.inv.find(x => x.id === id) || Object.values(S.equip).find(x => x && x.id === id); }
+
+  // ------------------------------------------------------------------ forge
+  function upgradeItem(id) {
+    const it = findItem(id); if (!it) return false;
+    if (it.up >= BAL.upgradeMax) return false;
+    const cost = BAL.upgradeCost(it), mz = clamp(Math.floor((it.ilvl - 1) / 10), 0, 8), mc = BAL.upgradeMat(it);
+    if (S.gold < cost) { emit('toast', { kind: 'bad', text: 'Or insuffisant' }); return false; }
+    if (S.mats[mz] < mc) { emit('toast', { kind: 'bad', text: `${ZONES[mz].mat.name} insuffisant` }); return false; }
+    S.gold -= cost; S.mats[mz] -= mc; it.up++; S.stats.upgrades++;
+    S.stats.upMax = Math.max(S.stats.upMax, it.up);
+    recompute(); emit('upgrade', { item: it }); return true;
+  }
+  function fuseCost(r) { return Math.floor(200 * Math.pow(4, r) * Math.pow(1.08, S.maxG)); }
+  function fuse(ids) {
+    const items = ids.map(id => S.inv.find(x => x.id === id));
+    if (items.length !== 3 || items.some(x => !x)) return null;
+    const r = items[0].rarity; if (items.some(x => x.rarity !== r) || r >= 5) return null;
+    const cost = fuseCost(r); if (S.gold < cost) { emit('toast', { kind: 'bad', text: 'Or insuffisant' }); return null; }
+    S.gold -= cost;
+    for (const it of items) S.inv.splice(S.inv.indexOf(it), 1);
+    const ilvl = Math.max(...items.map(x => x.ilvl));
+    const slot = items.every(x => x.slot === items[0].slot) ? items[0].slot : pick(items).slot;
+    const out = makeItem(ilvl, r + 1, slot);
+    S.inv.push(out); S.stats.fusions++; emit('fused', { item: out }); return out;
+  }
+  function enchant(id, idx) {
+    const it = findItem(id); if (!it || !it.affixes[idx]) return false;
+    const cost = BAL.enchantCost(it), mz = clamp(Math.floor((it.ilvl - 1) / 10), 0, 8), mc = 3 + it.rarity;
+    if (S.gold < cost || S.mats[mz] < mc) { emit('toast', { kind: 'bad', text: 'Ressources insuffisantes' }); return false; }
+    S.gold -= cost; S.mats[mz] -= mc;
+    const keys = Object.keys(AFFIXES).filter(k => !it.affixes.some((a, j) => j !== idx && a.k === k));
+    const k = pick(keys); it.affixes[idx] = { k, v: rollAffix(k, it.ilvl, RARITIES[it.rarity].mult) };
+    recompute(); emit('enchant', { item: it }); return true;
+  }
+  function craft(z, slot) {
+    const g = Math.min(S.bestG, (z + 1) * 10);
+    const cost = BAL.craftCost(g), mc = 8;
+    if (S.gold < cost || S.mats[z] < mc) { emit('toast', { kind: 'bad', text: 'Ressources insuffisantes' }); return null; }
+    if (S.inv.length >= invCap()) { emit('toast', { kind: 'bad', text: 'Inventaire plein' }); return null; }
+    S.gold -= cost; S.mats[z] -= mc;
+    const it = makeItem(g, rollRarity(Dd.mf + 150, 1, 2), slot);
+    S.inv.push(it); emit('crafted', { item: it }); return it;
+  }
+
+  // ------------------------------------------------------------------ economy
+  function boostActive(k) { return S.boosts[k] > now(); }
+  function gainGold(v, raw) {
+    if (!raw) v *= (1 + Dd.goldPct / 100) * (boostActive('gold') ? 2 : 1);
+    S.gold += v; S.stats.goldTotal += v; return v;
+  }
+  function gainXp(v, raw) {
+    if (!raw) v *= (1 + Dd.xpPct / 100) * (boostActive('xp') ? 2 : 1);
+    S.xp += v;
+    let ups = 0;
+    while (S.xp >= BAL.xpNeed(S.level)) { S.xp -= BAL.xpNeed(S.level); S.level++; S.statPts += BAL.statPointsPerLevel; S.skillPts += 1; ups++; }
+    if (ups) {
+      if (S.autoStat) autoAllocate();
+      recompute(); if (C && C.hero) C.hero.hp = Dd.maxHp;
+      emit('levelup', { level: S.level, ups });
+    }
+    return v;
+  }
+  function allocate(stat, n) {
+    n = Math.min(n, S.statPts); if (n <= 0) return;
+    S.alloc[stat] += n; S.statPts -= n; S.stats.statSpent += n; recompute();
+  }
+  function autoAllocate() {
+    const prim = CLASSES[S.cls].primary;
+    while (S.statPts > 0) {
+      const k = S.statPts % 5 === 0 || S.statPts % 5 === 3 ? 'vit' : (S.statPts % 5 === 1 ? 'def' : prim);
+      S.alloc[k]++; S.statPts--; S.stats.statSpent++;
+    }
+  }
+  function respec() {
+    const cost = BAL.respecCost(S.level); if (S.gold < cost) return false;
+    S.gold -= cost; let pts = 0; for (const k in S.alloc) { pts += S.alloc[k]; S.alloc[k] = 0; }
+    S.statPts += pts; recompute(); return true;
+  }
+  function skillRank(id) { return S.skills[id] || 0; }
+  function rankUp(id) {
+    if (S.skillPts <= 0) return false;
+    const cls = CLASSES[S.cls];
+    if (id === 'passive') { if (S.passive >= 10) return false; S.passive++; }
+    else {
+      const sk = cls.skills.find(x => x.id === id); if (!sk || S.level < sk.lvl || skillRank(id) >= 10) return false;
+      S.skills[id] = skillRank(id) + 1;
+    }
+    S.skillPts--; S.stats.skillUps++; recompute(); emit('skillup', { id }); return true;
+  }
+
+  function trainCost(id) { const t = D.TRAINING.find(x => x.id === id); return t.cost(S.train[id]); }
+  function train(id, times = 1) {
+    let n = 0;
+    while (n < times) { const c = trainCost(id); if (S.gold < c) break; S.gold -= c; S.train[id]++; n++; }
+    if (n) { recompute(); emit('train', { id, n }); } else emit('toast', { kind: 'bad', text: 'Or insuffisant' });
+    return n;
+  }
+  // ------------------------------------------------------------------ shop
+  function buy(id) {
+    const it = D.SHOP.find(x => x.id === id); if (!it) return false;
+    const cost = it.cost(S), cur = it.cur;
+    if (it.max !== undefined) {
+      const owned = id === 'potion' ? S.potions : id === 'bag' ? S.bagUp : id === 'gatherer' ? S.gatherUp : 0;
+      if (owned >= it.max) { emit('toast', { kind: 'bad', text: 'Maximum atteint' }); return false; }
+    }
+    if (S[cur] < cost) { emit('toast', { kind: 'bad', text: cur === 'gold' ? 'Or insuffisant' : 'Gemmes insuffisantes' }); return false; }
+    S[cur] -= cost;
+    switch (id) {
+      case 'potion': S.potions++; break;
+      case 'bag': S.bagUp++; break;
+      case 'xpboost': S.boosts.xp = Math.max(now(), S.boosts.xp) + 30 * 60e3; break;
+      case 'goldboost': S.boosts.gold = Math.max(now(), S.boosts.gold) + 30 * 60e3; break;
+      case 'key': S.keys++; break;
+      case 'gatherer': S.gatherUp++; break;
+      case 'chest': { const itm = makeItem(Math.min(S.maxG, S.bestG), rollRarity(Dd.mf + 100, 2, 2)); pushInv(itm); emit('loot', { item: itm, from: 'shop' }); break; }
+    }
+    emit('bought', { id }); return true;
+  }
+
+  // ------------------------------------------------------------------ combat runtime
+  function freshHero() {
+    return { hp: Dd ? Dd.maxHp : 100, shield: 0, shieldT: 0, atkT: 0.4, buffs: {}, cds: {}, dead: false, deadT: 0, stun: 0, dots: [], frost: 0, shadowHits: 0 };
+  }
+  function startCombat() {
+    C = { hero: freshHero(), mob: null, spawnT: 0.6, pend: [], mode: 'stage', bossT: 0, dungeon: null, wb: null, regenT: 0, idleT: 0 };
+    C.hero.hp = Dd.maxHp;
+  }
+  function makeMob(id, g, kind, affix) {
+    const m = MONSTERS[id];
+    let hp = BAL.mHp(g) * m.hp, atk = BAL.mAtk(g) * m.atk, gold = BAL.mGold(g), xp = BAL.mXp(g), spd = 1 / 1.6;
+    if (kind === 'elite') { hp *= BAL.eliteHp; atk *= BAL.eliteAtk; gold *= BAL.eliteGold; xp *= BAL.eliteXp; }
+    if (kind === 'boss') { hp *= BAL.bossHp; atk *= BAL.bossAtk; gold *= BAL.bossGold; xp *= BAL.bossXp; spd = 1 / 1.4; }
+    if (affix) { hp *= affix.hp || 1; atk *= affix.atk || 1; spd *= affix.spd || 1; }
+    const z = zoneIdx(g);
+    return { id, name: m.name, sprite: m.s, g, kind, affix, hp, maxHp: hp, atk, gold, xp, spd, atkT: 1.0, walkT: 0.45, dots: [], stun: 0, shield: 0, mech: kind === 'boss' ? (ZONES[z].bossMech || []) : [], mechT: 0, hits: 0, enraged: false, dead: false, z };
+  }
+  function spawnNext() {
+    const g = S.g, z = zoneIdx(g), Z = ZONES[z];
+    let mob;
+    if (C.mode === 'dungeon') {
+      const d = C.dungeon;
+      if (d.wave < 5) mob = makeMob(d.wave % 2 ? pick(ZONES[d.z].mobs) : ZONES[d.z].elite, d.g, 'elite', pick(D.ELITE_AFFIX));
+      else mob = makeMob(ZONES[d.z].boss, d.g, 'boss');
+      if (d.wave >= 5) mob.mech = ZONES[d.z].bossMech;
+    } else if (C.mode === 'worldboss') {
+      mob = makeMob('worldboss', C.wb.g, 'boss'); mob.hp = mob.maxHp = BAL.mHp(C.wb.g) * BAL.bossHp * 30; mob.atk *= 0.5; mob.mech = ['breath', 'enrage']; mob.world = true;
+    } else if (isBossStage(g)) {
+      mob = makeMob(Z.boss, g, 'boss'); C.bossT = BAL.bossTime;
+      if (g > 90) { const k = Math.floor((g - 91) / 10); mob.name = `${mob.name} ${['II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'][k] || '∞'}`; }
+    } else if (stageOf(g) === 5 && S.stageKills === BAL.killsPerStage - 1) {
+      mob = makeMob(Z.elite, g, 'elite', pick(D.ELITE_AFFIX));
+    } else mob = makeMob(pick(Z.mobs), g, 'normal');
+    C.mob = mob;
+    if (mob.kind === 'boss') emit('bossSpawn', { mob }); else emit('spawn', { mob });
+  }
+
+  function heroCritChance() {
+    let c = Dd.critC + (C.hero.buffs.crit ? C.hero.buffs.crit.v : 0);
+    return c;
+  }
+  function heroDamage(mult, opt = {}) {
+    const h = C.hero, mob = C.mob; if (!mob || mob.dead) return;
+    let dmg = Dd.atk * mult * rnd(0.9, 1.1);
+    if (h.buffs.atk) dmg *= 1 + h.buffs.atk.v;
+    let crit = Math.random() * 100 < heroCritChance() + (opt.critBonus || 0) * 100;
+    if (h.buffs.shadow && h.shadowHits > 0) { crit = true; h.shadowHits--; if (h.shadowHits <= 0) delete h.buffs.shadow; }
+    if (crit) { dmg *= Dd.critD / 100; S.stats.crits++; }
+    if (opt.execute && mob.hp / mob.maxHp < opt.execute) dmg *= 3;
+    dealToMob(dmg, crit, opt.kind || 'hit', opt.fx);
+    if (Dd.ls > 0) healHero(dmg * Dd.ls / 100, true);
+    if (mob.affix && mob.affix.thorns) hurtHero(dmg * mob.affix.thorns * 0.05, 'thorns');
+    return { dmg, crit };
+  }
+  function dealToMob(dmg, crit, kind, fx) {
+    const mob = C.mob; if (!mob || mob.dead) return;
+    let absorbed = 0;
+    if (mob.shield > 0) { absorbed = Math.min(mob.shield, dmg); mob.shield -= absorbed; dmg -= absorbed; }
+    mob.hp -= dmg;
+    if (C.wb) C.wb.dealt += dmg + absorbed;
+    emit('dmg', { to: 'mob', amount: dmg + absorbed, crit, kind, fx, shield: absorbed > 0 });
+    if (mob.hp <= 0) killMob();
+  }
+  function healHero(v, quiet) {
+    const h = C.hero; if (h.dead) return;
+    const before = h.hp; h.hp = Math.min(Dd.maxHp, h.hp + v);
+    if (!quiet && h.hp - before > 0) emit('heal', { amount: h.hp - before });
+  }
+  function hurtHero(raw, kind = 'hit') {
+    const h = C.hero; if (h.dead) return 0;
+    if (kind === 'hit' && Math.random() * 100 < Dd.dodge + (h.buffs.shadow ? 30 : 0)) { emit('dodge'); return 0; }
+    const g = C.mob ? C.mob.g : S.g;
+    let dmg = raw * (1 - drAt(Dd.armor, g));
+    if (h.buffs.dr) dmg *= 1 - h.buffs.dr.v;
+    let abs = 0;
+    if (h.shield > 0) { abs = Math.min(h.shield, dmg); h.shield -= abs; dmg -= abs; }
+    h.hp -= dmg;
+    emit('dmg', { to: 'hero', amount: dmg + abs, kind, shield: abs > 0 });
+    if (h.hp < Dd.maxHp * 0.3 && S.potions > 0 && !h.dead && h.hp > 0) { S.potions--; healHero(Dd.maxHp * 0.5); emit('potion'); }
+    if (h.hp <= 0) heroDie();
+    return dmg;
+  }
+
+  function killMob() {
+    const mob = C.mob; mob.dead = true; mob.hp = 0;
+    S.stats.kills++;
+    S.bestiary[mob.id] = (S.bestiary[mob.id] || 0) + 1;
+    if (C.mode === 'worldboss') { finishWorldBoss(true); return; }
+    const gold = gainGold(mob.gold), xp = gainXp(mob.xp);
+    const drops = [];
+    let mats = 0;
+    const z = mob.z;
+    if (Math.random() < BAL.matChance * (mob.kind === 'normal' ? 1 : 4)) { mats = mob.kind === 'boss' ? rint(4, 8) : mob.kind === 'elite' ? rint(1, 3) : 1; S.mats[z] += mats; }
+    const mfx = Dd.mf;
+    if (C.mode === 'dungeon' && mob.kind === 'boss') {
+      for (let i = 0; i < 3; i++) drops.push(makeItem(mob.g, rollRarity(mfx + 150, 2, 3)));
+    } else if (mob.kind === 'boss') {
+      const n = 2 + (Math.random() < 0.35 ? 1 : 0);
+      const first = S.bestG <= mob.g;
+      for (let i = 0; i < n; i++) drops.push(makeItem(mob.g + rint(0, 1), rollRarity(mfx + 60, first && i === 0 ? 2 : 1, 2.5)));
+      if (Math.random() < 0.3) { S.keys++; emit('toast', { kind: 'good', text: 'Clé de donjon obtenue !', icon: D.UI_ICONS.key }); }
+      S.gems += 2 + z;
+    } else if (mob.kind === 'elite') drops.push(makeItem(mob.g + 1, rollRarity(mfx + 40, 1, 1.5)));
+    else if (Math.random() < BAL.dropChance * (1 + mfx / 400)) drops.push(makeItem(Math.max(1, mob.g + rint(-1, 1)), rollRarity(mfx)));
+    emit('kill', { mob, gold, xp, mats, z });
+    for (const it of drops) { const kept = addItem(it, 'kill'); emit('loot', { item: it, kept: !!kept }); }
+    onMobKilled(mob);
+  }
+
+  function onMobKilled(mob) {
+    C.spawnT = BAL.respawn;
+    if (C.mode === 'dungeon') {
+      C.dungeon.wave++;
+      if (mob.kind === 'boss') { finishDungeon(true); }
+      return;
+    }
+    if (mob.kind === 'boss') {
+      S.stats.bosses++;
+      const z = zoneIdx(S.g);
+      emit('bossKill', { mob, z, first: S.bestG <= S.g });
+      advanceStage();
+      return;
+    }
+    S.stageKills++;
+    if (S.stageKills >= BAL.killsPerStage) {
+      S.stageKills = 0;
+      if (S.autoPush && S.stats.playTime >= S.retreatUntil) advanceStage();
+      else emit('stageLoop');
+    }
+  }
+  function advanceStage() {
+    S.g++; S.stageKills = 0;
+    if (S.g > S.maxG) S.maxG = S.g;
+    if (S.g > S.bestG) S.bestG = S.g;
+    const z = zoneIdx(S.g);
+    if (!S.zonesSeen[z]) { S.zonesSeen[z] = 1; emit('zoneUnlock', { z }); }
+    emit('stage', { g: S.g });
+  }
+  function setStage(g) {
+    g = clamp(Math.floor(g), 1, S.maxG);
+    if (C.mode !== 'stage') return false;
+    const prevZ = zoneIdx(S.g);
+    S.g = g; S.stageKills = 0; C.mob = null; C.spawnT = 0.5; C.bossT = 0;
+    if (g < S.maxG) S.autoPush = false;
+    emit('stage', { g, travel: zoneIdx(g) !== prevZ });
+    return true;
+  }
+  function challengeBoss() {
+    if (C.mode !== 'stage') return;
+    S.retreatUntil = 0; S.autoPush = true;
+    const target = Math.min(S.maxG, Math.floor((S.g - 1) / 10) * 10 + 10);
+    setStage(target); S.autoPush = true;
+  }
+  function heroDie() {
+    const h = C.hero; h.dead = true; h.deadT = BAL.heroRespawn; h.hp = 0; S.stats.deaths++;
+    emit('heroDie', { mode: C.mode });
+    if (C.mode === 'dungeon') { finishDungeon(false); return; }
+    if (C.mode === 'worldboss') { finishWorldBoss(false); return; }
+    // retreat: step back one stage and farm before retrying
+    if (S.g > 1) { S.g = isBossStage(S.g) ? S.g - 1 : Math.max(1, S.g - 1); }
+    S.stageKills = 0; S.retreatUntil = S.stats.playTime + 40;
+    C.mob = null; C.bossT = 0;
+    emit('stage', { g: S.g, retreat: true });
+  }
+
+  function castSkill(sk, manual) {
+    const h = C.hero, mob = C.mob, r = skillRank(sk.id);
+    if (!r || h.dead || h.stun > 0) return false;
+    if ((h.cds[sk.id] || 0) > 0) return false;
+    if (sk.kind !== 'heal' && sk.kind !== 'buff' && sk.kind !== 'shield' && (!mob || mob.dead || mob.walkT > 0)) return false;
+    if (sk.kind === 'heal' && !manual && h.hp > Dd.maxHp * 0.65) return false;
+    if (sk.kind === 'shield' && !manual && (h.shield > 0 || !mob || mob.dead)) return false;
+    h.cds[sk.id] = sk.cd * (1 - Dd.cdr / 100);
+    const sp = Dd.skillPow;
+    emit('cast', { sk });
+    switch (sk.kind) {
+      case 'nuke': {
+        const delay = sk.proj ? 0.35 : 0.2;
+        C.pend.push({ t: delay, fn: () => {
+          const res = heroDamage(sk.pow(r) * sp, { critBonus: sk.critBonus || 0, execute: sk.execute, kind: 'skill', fx: sk.fx });
+          const m = C.mob; if (!m || m.dead) return;
+          if (sk.dot) m.dots.push({ type: sk.dot.type, t: sk.dot.dur, tick: 1, v: Dd.atk * (sk.dotScale ? sk.dotScale(r) : sk.dot.pow) * sp });
+          if (sk.stun && Math.random() < sk.stun.chance) { m.stun = sk.stun.dur; emit('status', { to: 'mob', kind: 'stun' }); }
+        } });
+        break;
+      }
+      case 'multi':
+        for (let i = 0; i < sk.hits; i++) C.pend.push({ t: 0.15 + i * (sk.proj ? 0.09 : 0.14), fn: () => heroDamage(sk.pow(r) * sp, { kind: 'skill', fx: sk.fx }) });
+        break;
+      case 'buff':
+        if (sk.buff === 'shadow') { h.shadowHits = sk.pow(r); h.buffs.shadow = { t: sk.dur, v: 1 }; }
+        else h.buffs[sk.buff] = { t: sk.dur, v: sk.buff === 'crit' ? sk.pow(r) : sk.pow(r) * (sk.buff === 'atk' ? sp : 1) };
+        break;
+      case 'shield': h.shield = Dd.maxHp * sk.pow(r) * Math.min(2, sp); h.shieldT = sk.dur; break;
+      case 'heal': healHero(Dd.maxHp * sk.pow(r) * Math.min(2, sp)); break;
+    }
+    return true;
+  }
+
+  // boss mechanics executed on each boss attack or over time
+  function mobAttack() {
+    const mob = C.mob, h = C.hero;
+    mob.hits++;
+    let mult = 1;
+    const mech = mob.mech;
+    if (mech.includes('heavy') && mob.hits % 4 === 0) { mult = 2.5; emit('mech', { name: 'Coup écrasant' }); }
+    if (mech.includes('execute') && h.hp < Dd.maxHp * 0.4) mult *= 2;
+    emit('mobAttack', { heavy: mult > 1.5 });
+    C.pend.push({ t: 0.18, fn: () => {
+      if (!C.mob || C.mob !== mob || mob.dead) return;
+      const dealt = hurtHero(mob.atk * mult, 'hit');
+      if (mech.includes('drain') && dealt > 0) { mob.hp = Math.min(mob.maxHp, mob.hp + dealt * 0.5); }
+      if (mech.includes('lifesteal') && dealt > 0) { mob.hp = Math.min(mob.maxHp, mob.hp + dealt * 0.3); emit('mobHeal', { amount: dealt * 0.3 }); }
+      if (mob.affix && mob.affix.ls && dealt > 0) mob.hp = Math.min(mob.maxHp, mob.hp + dealt * mob.affix.ls);
+      if (mech.includes('poison') && mob.hits % 3 === 0) { h.dots.push({ type: 'poison', t: 4, tick: 1, v: mob.atk * 0.25 }); emit('status', { to: 'hero', kind: 'poison' }); }
+      if (mech.includes('frost')) { h.frost = 3; emit('status', { to: 'hero', kind: 'frost' }); }
+    } });
+  }
+  function mobTimed(dt) {
+    const mob = C.mob, h = C.hero, mech = mob.mech;
+    if (!mech.length) return;
+    mob.mechT += dt;
+    if (mech.includes('regen')) mob.hp = Math.min(mob.maxHp, mob.hp + mob.maxHp * 0.01 * dt);
+    if (mech.includes('enrage') && !mob.enraged && mob.hp < mob.maxHp * 0.4) { mob.enraged = true; mob.spd *= 1.6; emit('mech', { name: 'Rage !', enrage: true }); }
+    const every = (s, k) => { const key = '_' + k; mob[key] = (mob[key] || 0) + dt; if (mob[key] >= s) { mob[key] = 0; return true; } return false; };
+    if (mech.includes('boneshield') && every(8, 'bs')) { mob.shield = mob.maxHp * 0.12; emit('mech', { name: 'Bouclier d\'os', shield: true }); }
+    if (mech.includes('petrify') && every(10, 'pt')) { h.stun = 2; emit('mech', { name: 'Pétrification !' }); emit('status', { to: 'hero', kind: 'stun' }); }
+    if (mech.includes('burn') && every(5, 'bn')) { h.dots.push({ type: 'burn', t: 3, tick: 1, v: mob.atk * 0.3 }); emit('mech', { name: 'Flammes infernales' }); emit('status', { to: 'hero', kind: 'burn' }); }
+    if (mech.includes('breath') && every(7, 'br')) {
+      emit('mech', { name: 'Souffle !', breath: true });
+      C.pend.push({ t: 0.5, fn: () => { if (C.mob === mob && !mob.dead) { hurtHero(mob.atk * 3, 'breath'); h.dots.push({ type: 'burn', t: 3, tick: 1, v: mob.atk * 0.25 }); } } });
+    }
+  }
+  function tickDots(list, dt, onTick) {
+    for (const d of list) {
+      d.t -= dt; d.acc = (d.acc || 0) + dt;
+      while (d.acc >= d.tick) { d.acc -= d.tick; onTick(d); }
+    }
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].t <= 0) list.splice(i, 1);
+  }
+
+  // ------------------------------------------------------------------ dungeons & world boss
+  function startDungeon(z) {
+    if (C.mode !== 'stage' || z < 0 || z >= ZONES.length || !zoneCleared(z)) return false;
+    if (S.keys <= 0) { emit('toast', { kind: 'bad', text: 'Il vous faut une clé de donjon' }); return false; }
+    S.keys--;
+    C.dungeon = { z, g: (z + 1) * 10 + 2, wave: 0, t: 120, retG: S.g };
+    C.mode = 'dungeon'; C.mob = null; C.spawnT = 0.8; C.hero.hp = Dd.maxHp; C.hero.dead = false;
+    emit('modeChange', { mode: 'dungeon', z }); return true;
+  }
+  function finishDungeon(win) {
+    const d = C.dungeon; if (!d) return;
+    C.mode = 'stage'; C.dungeon = null; C.mob = null; C.spawnT = 1.2;
+    if (win) { S.stats.dungeons++; const mats = 12 + d.z * 2; S.mats[d.z] += mats; const gems = 5 + d.z * 2; S.gems += gems; emit('dungeonEnd', { win, z: d.z, mats, gems }); }
+    else emit('dungeonEnd', { win, z: d.z });
+    C.hero.dead = false; C.hero.hp = Dd.maxHp; C.hero.dots = []; C.hero.stun = 0;
+    emit('modeChange', { mode: 'stage' });
+  }
+  function startWorldBoss() {
+    if (C.mode !== 'stage' || now() < S.worldBossNext) return false;
+    C.wb = { g: Math.max(10, S.bestG), t: BAL.worldBossTime, dealt: 0 };
+    C.mode = 'worldboss'; C.mob = null; C.spawnT = 1.0; C.hero.hp = Dd.maxHp; C.hero.dead = false;
+    emit('modeChange', { mode: 'worldboss' }); return true;
+  }
+  function finishWorldBoss(killed) {
+    const wb = C.wb; if (!wb) return;
+    const frac = killed ? 1 : clamp(wb.dealt / (C.mob ? C.mob.maxHp : 1), 0, 1);
+    const tier = frac >= 1 ? 4 : frac >= 0.5 ? 3 : frac >= 0.25 ? 2 : frac >= 0.1 ? 1 : 0;
+    const items = [];
+    const gems = [3, 10, 20, 35, 60][tier];
+    S.gems += gems;
+    const minR = [1, 2, 3, 3, 4][tier];
+    for (let i = 0; i < 1 + Math.floor(tier / 2); i++) items.push(makeItem(wb.g, rollRarity(Dd.mf + 100 * tier, minR, 3)));
+    for (const it of items) addItem(it, 'worldboss');
+    for (let z = 0; z < 9; z++) if (zoneCleared(z)) S.mats[z] += 3 + tier * 2;
+    S.stats.worldboss++; S.worldBossNext = now() + BAL.worldBossEvery * 1000;
+    C.wb = null; C.mode = 'stage'; C.mob = null; C.spawnT = 1.2; C.hero.dead = false; C.hero.hp = Dd.maxHp; C.hero.dots = [];
+    emit('worldBossEnd', { frac, tier, gems, items, killed, dealt: wb.dealt });
+    emit('modeChange', { mode: 'stage' });
+  }
+
+  // ------------------------------------------------------------------ main tick
+  function tick(dt) {
+    if (!C) return;
+    S.stats.playTime += dt;
+    const h = C.hero;
+    // pending delayed hits (animation sync)
+    for (let i = C.pend.length - 1; i >= 0; i--) { const p = C.pend[i]; p.t -= dt; if (p.t <= 0) { C.pend.splice(i, 1); p.fn(); } }
+    // passive gathering from cleared zones
+    gather(dt);
+    if (h.dead) {
+      h.deadT -= dt;
+      if (h.deadT <= 0) { h.dead = false; h.hp = Dd.maxHp; h.dots = []; h.stun = 0; h.shield = 0; h.buffs = {}; C.spawnT = 0.8; emit('heroRevive'); }
+      return;
+    }
+    // buffs, cooldowns, statuses
+    for (const k in h.cds) if (h.cds[k] > 0) h.cds[k] -= dt;
+    for (const k in h.buffs) { h.buffs[k].t -= dt; if (h.buffs[k].t <= 0) delete h.buffs[k]; }
+    if (h.shieldT > 0) { h.shieldT -= dt; if (h.shieldT <= 0) h.shield = 0; }
+    if (h.stun > 0) h.stun -= dt;
+    if (h.frost > 0) h.frost -= dt;
+    tickDots(h.dots, dt, d => hurtHero(d.v, d.type));
+    if (h.dead) return;
+    h.hp = Math.min(Dd.maxHp, h.hp + Dd.maxHp * Dd.regen / 100 * dt * (C.mob && !C.mob.dead ? 1 : 6));
+
+    // timers for special modes
+    if (C.mode === 'dungeon') { C.dungeon.t -= dt; if (C.dungeon.t <= 0) { finishDungeon(false); return; } }
+    if (C.mode === 'worldboss' && C.wb) { C.wb.t -= dt; if (C.wb.t <= 0) { finishWorldBoss(false); return; } }
+
+    const mob = C.mob;
+    if (!mob || mob.dead) {
+      C.spawnT -= dt;
+      if (C.spawnT <= 0) spawnNext();
+      return;
+    }
+    if (mob.walkT > 0) { mob.walkT -= dt; return; }
+    if (mob.kind === 'boss' && C.mode === 'stage') {
+      C.bossT -= dt;
+      if (C.bossT <= 0) {
+        emit('bossTimeout', { mob });
+        S.g = Math.max(1, S.g - 1); S.stageKills = 0; S.retreatUntil = S.stats.playTime + 40; C.mob = null; C.spawnT = 1;
+        emit('stage', { g: S.g, retreat: true });
+        return;
+      }
+    }
+    // skills
+    if (S.autoSkills) for (const sk of CLASSES[S.cls].skills) castSkill(sk, false);
+    // hero auto-attack
+    if (h.stun <= 0) {
+      h.atkT -= dt * (h.frost > 0 ? 0.65 : 1);
+      if (h.atkT <= 0) {
+        h.atkT += 1 / Dd.aspd;
+        const ranged = CLASSES[S.cls].range;
+        emit('heroAttack', { ranged });
+        C.pend.push({ t: ranged === 'melee' ? 0.16 : 0.28, fn: () => heroDamage(1, { kind: 'hit' }) });
+      }
+    }
+    // mob
+    if (!C.mob || C.mob.dead) return;
+    tickDots(mob.dots, dt, d => dealToMob(d.v, false, d.type));
+    if (!C.mob || C.mob.dead) return;
+    mobTimed(dt);
+    if (mob.stun > 0) { mob.stun -= dt; return; }
+    mob.atkT -= dt * mob.spd;
+    if (mob.atkT <= 0) { mob.atkT += 1; mobAttack(); }
+  }
+
+  function gather(dt) {
+    const rate = (1 / 90) * (1 + 0.5 * S.gatherUp);
+    for (let z = 0; z < ZONES.length; z++) {
+      if (!zoneCleared(z)) continue;
+      S.gatherAcc[z] += dt * rate;
+      if (S.gatherAcc[z] >= 1) { const n = Math.floor(S.gatherAcc[z]); S.gatherAcc[z] -= n; S.mats[z] += n; }
+    }
+    // key regeneration (1 every 3 h, up to 3)
+    if (S.keys >= 3) S.keyRegenAt = now();
+    else if (now() - S.keyRegenAt > 3 * 3600e3) { S.keys++; S.keyRegenAt = now(); }
+  }
+
+  // ------------------------------------------------------------------ offline progress
+  function estimateFarm(g) {
+    const Z = ZONES[zoneIdx(g)];
+    const hpAvg = BAL.mHp(g) * (Z.mobs.reduce((a, id) => a + MONSTERS[id].hp, 0) / Z.mobs.length);
+    const atkAvg = BAL.mAtk(g);
+    const dps = Dd.atk * Dd.aspd * (1 + Math.min(Dd.critC, 100) / 100 * (Dd.critD / 100 - 1)) * 1.25;
+    const ttk = hpAvg / dps;
+    const taken = atkAvg * (1 - drAt(Dd.armor, g)) / 1.6 * (1 - Dd.dodge / 100);
+    const sustain = Dd.maxHp * Dd.regen / 100 + dps * Dd.ls / 100;
+    const ok = taken <= sustain || Dd.maxHp / Math.max(1e-9, taken - sustain) > ttk * 3;
+    return { ttk, ok };
+  }
+  function offline(seconds) {
+    const capH = Math.min(S.settings.offlineCap, BAL.offlineBaseHours + tal('nomad') * 2);
+    const t = Math.min(seconds, capH * 3600);
+    if (t < 30) return null;
+    let g = isBossStage(S.g) ? S.g - 1 : S.g;
+    let est = estimateFarm(g);
+    while (!est.ok && g > 1) { g--; if (isBossStage(g)) g--; est = estimateFarm(Math.max(1, g)); }
+    g = Math.max(1, g);
+    const kills = Math.floor(t / (est.ttk + BAL.respawn + 0.3));
+    const lv0 = S.level;
+    const goldG = gainGold(BAL.mGold(g) * kills);
+    const xpG = gainXp(BAL.mXp(g) * kills);
+    const z = zoneIdx(g);
+    const matsG = Math.floor(kills * BAL.matChance);
+    S.mats[z] += matsG;
+    // gathering (only the part beyond live ticking)
+    const gathered = ZONES.map(() => 0);
+    const rate = (1 / 90) * (1 + 0.5 * S.gatherUp);
+    for (let zz = 0; zz < ZONES.length; zz++) if (zoneCleared(zz)) { const n = Math.floor(t * rate); S.mats[zz] += n; gathered[zz] = n; }
+    // items: roll real drops, capped
+    const nDrops = Math.floor(kills * BAL.dropChance * (1 + Dd.mf / 400));
+    const items = [];
+    const rolls = Math.min(nDrops, 60);
+    let soldGold = 0;
+    for (let i = 0; i < rolls; i++) {
+      const it = makeItem(g, rollRarity(Dd.mf));
+      if (it.rarity >= 1 || S.autoSell === 0) items.push(it); else { const v = BAL.sellValue(it); soldGold += v; }
+    }
+    items.sort((a, b) => b.rarity - a.rarity);
+    const kept = [];
+    for (const it of items) { const k = addItem(it, 'offline'); if (k) kept.push(it); }
+    if (soldGold) gainGold(soldGold, true);
+    S.stats.kills += kills;
+    S.bestiary[Z_mob(g)] = (S.bestiary[Z_mob(g)] || 0) + kills;
+    recompute();
+    return { seconds: t, rawSeconds: seconds, capH, kills, gold: goldG + soldGold, xp: xpG, levels: S.level - lv0, mats: matsG, z, gathered, items: kept, g };
+  }
+  const Z_mob = g => ZONES[zoneIdx(g)].mobs[0];
+
+  // ------------------------------------------------------------------ quests & achievements
+  function questProgress(qi, base) {
+    const q = D.QUESTS[qi], st = S.stats;
+    const eqMax = Math.max(-1, ...Object.values(S.equip).map(x => x ? x.rarity : -1));
+    const upMaxEq = Math.max(0, ...Object.values(S.equip).map(x => x ? x.up : 0));
+    switch (q.t) {
+      case 'kill': return st.kills - base.kills;
+      case 'equip': return st.equips - base.equips;
+      case 'stage': return S.bestG >= q.n ? q.n : S.bestG;
+      case 'stat': return st.statSpent - base.statSpent;
+      case 'skill': return st.skillUps - base.skillUps;
+      case 'boss': return S.bestG > q.n * 10 ? q.n : 0;
+      case 'upgrade': return st.upgrades - base.upgrades;
+      case 'level': return S.level;
+      case 'fuse': return st.fusions - base.fusions;
+      case 'dungeon': return st.dungeons - base.dungeons;
+      case 'rarity': return eqMax >= q.n ? q.n : 0;
+      case 'worldboss': return st.worldboss - base.worldboss;
+      case 'ascend': return S.ascensions;
+      case 'upgradeLvl': return upMaxEq;
+    }
+    return 0;
+  }
+  function refillQuests() {
+    while (S.quests.active.length < 3 && S.quests.next < D.QUESTS.length) {
+      S.quests.active.push({ i: S.quests.next, base: Object.assign({}, S.stats) });
+      S.quests.next++;
+    }
+  }
+  function questState(a) { const q = D.QUESTS[a.i]; const p = Math.min(q.n, questProgress(a.i, a.base)); return { q, p, done: p >= q.n }; }
+  function claimQuest(k) {
+    const a = S.quests.active[k]; if (!a) return false;
+    const st = questState(a); if (!st.done) return false;
+    const rw = st.q.rw;
+    if (rw.gold) gainGold(rw.gold * Math.pow(1.0, 0), true);
+    if (rw.gems) S.gems += rw.gems;
+    if (rw.keys) S.keys += rw.keys;
+    S.quests.active.splice(k, 1); refillQuests();
+    emit('questDone', { q: st.q, rw }); return true;
+  }
+  function checkAch() {
+    const st = S.stats;
+    const val = a => ({ kills: st.kills, level: S.level, bosses: st.bosses, maxG: S.bestG, found: st.found, crits: st.crits, upMax: st.upMax, fusions: st.fusions, ascensions: S.ascensions, dungeons: st.dungeons, worldboss: st.worldboss, goldTotal: st.goldTotal, bestiary: Object.keys(S.bestiary).length })[a.t];
+    let changed = false;
+    for (const a of D.ACH) if (!S.ach[a.id] && val(a) >= a.n) { S.ach[a.id] = now(); changed = true; emit('ach', { a }); }
+    if (changed) recompute();
+    // feature unlocks
+    for (const k in D.UNLOCKS) if (!S.unlocked[k] && D.UNLOCKS[k].test(S)) { S.unlocked[k] = 1; emit('unlock', { k }); }
+  }
+
+  // ------------------------------------------------------------------ ascension
+  function soulsPreview() { return S.maxG > 40 ? BAL.souls(S.maxG) : 0; }
+  function ascend(newCls) {
+    const gain = soulsPreview(); if (gain <= 0) return false;
+    S.souls += gain; S.ascensions++;
+    const keep = { name: S.name, souls: S.souls, talents: S.talents, ascensions: S.ascensions, ach: S.ach, stats: S.stats, bestiary: S.bestiary, collection: S.collection, gems: S.gems, keys: S.keys, mats: S.mats, quests: S.quests, settings: S.settings, bestG: S.bestG, zonesSeen: S.zonesSeen, unlocked: S.unlocked, worldBossNext: S.worldBossNext, itemSeq: S.itemSeq, seenTips: S.seenTips, potions: S.potions, bagUp: S.bagUp, gatherUp: S.gatherUp, created: S.created };
+    const cls = newCls || S.cls;
+    S = Object.assign(newState(S.name, cls), keep);
+    S.skillPts = tal('mastery');
+    S.skills[CLASSES[cls].skills[0].id] = 1;
+    if (tal('treasure')) S.gold = Math.floor(1000 * Math.pow(4, tal('treasure')));
+    const startZ = Math.min(tal('head'), Math.floor((S.bestG - 1) / 10));
+    S.g = S.maxG = startZ * 10 + 1;
+    recompute();
+    if (startZ > 0) { // catch-up gear so a later start is playable
+      const w = makeItem(S.g, Math.min(4, 1 + Math.floor(tal('head') / 2)), 'weapon'); w.req = 1; S.equip.weapon = w;
+      const a = makeItem(S.g, Math.min(4, 1 + Math.floor(tal('head') / 2)), 'armor'); a.req = 1; S.equip.armor = a;
+      recompute();
+    }
+    startCombat();
+    emit('ascended', { gain }); return true;
+  }
+  function buyTalent(id) {
+    const t = D.TALENTS.find(x => x.id === id); const r = tal(id);
+    if (!t || r >= t.max) return false;
+    const c = t.cost(r); if (S.souls < c) { emit('toast', { kind: 'bad', text: 'Éclats d\'âme insuffisants' }); return false; }
+    S.souls -= c; S.talents[id] = r + 1; recompute(); emit('talent', { id }); return true;
+  }
+
+  // ------------------------------------------------------------------ init / persistence helpers
+  function load(state) { S = migrate(state); refillQuests(); recompute(); startCombat(); return S; }
+  function create(name, cls) { S = newState(name, cls); S.skills[CLASSES[cls].skills[0].id] = 1; refillQuests(); recompute(); startCombat(); return S; }
+  function serialize() { S.lastSave = now(); return JSON.stringify(S); }
+
+  return {
+    on, emit, fmt, fmtTime, rnd, pick, clamp,
+    get S() { return S; }, get D() { return Dd; }, get C() { return C; },
+    create, load, serialize, migrate, recompute, computeStats, powerOf, compare, drAt,
+    zoneIdx, stageOf, stageLabel, isBossStage, zoneCleared, invCap, canEquip, itemMain,
+    tick, setStage, challengeBoss, castSkill, skillRank, rankUp, allocate, autoAllocate, respec,
+    equipFromInv, unequip, sellItem, sellBelow, findItem, upgradeItem, fuse, fuseCost, enchant, craft, buy,
+    startDungeon, startWorldBoss, offline, questState, claimQuest, refillQuests, checkAch,
+    soulsPreview, ascend, buyTalent, train, trainCost, tal, boostActive, makeItem, rollRarity, addItem, startCombat,
+  };
+})();
+if (typeof module !== 'undefined') module.exports = Engine;

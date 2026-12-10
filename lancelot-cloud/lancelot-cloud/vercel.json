@@ -1,0 +1,9 @@
+{
+  "rewrites": [{ "source": "/api/(.*)", "destination": "/api/index?route=$1" }],
+  "functions": { "api/index.js": { "maxDuration": 15 } },
+  "headers": [{ "source": "/(.*)", "headers": [
+    { "key": "X-Content-Type-Options", "value": "nosniff" },
+    { "key": "Cache-Control", "value": "no-store" },
+    { "key": "X-Robots-Tag", "value": "noindex" }
+  ] }]
+}
