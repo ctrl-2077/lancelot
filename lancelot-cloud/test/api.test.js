@@ -10,6 +10,7 @@ const ok = (c, m) => { assert.ok(c, m); passed++; console.log('  ✓', m); };
   await new Promise(r => mock.server.listen(0, '127.0.0.1', r));
   process.env.KV_REST_API_URL = `http://127.0.0.1:${mock.server.address().port}`;
   process.env.KV_REST_API_TOKEN = 'test-token';
+  process.env.ANTICHEAT = 'strict'; // the suite exercises every check; production defaults to 'light'
   const handler = require('../api/index.js');
   const { Engine } = require('../lib/game.js');
   const redis = require('../lib/redis.js');
@@ -20,7 +21,7 @@ const ok = (c, m) => { assert.ok(c, m); passed++; console.log('  ✓', m); };
   class Client {
     constructor() { this.token = ''; }
     async req(method, p, body, headers = {}) {
-      const res = await fetch(base + '/api/' + p, { method, headers: Object.assign({ 'Content-Type': 'application/json', 'X-Lancelot-Client': 'desktop/1.0.0' }, this.token ? { Authorization: 'Bearer ' + this.token } : {}, headers), body: body ? JSON.stringify(body) : undefined });
+      const res = await fetch(base + '/api/' + p, { method, headers: Object.assign({ 'Content-Type': 'application/json', 'X-Lancelot-Client': 'desktop/1.2.1' }, this.token ? { Authorization: 'Bearer ' + this.token } : {}, headers), body: body ? JSON.stringify(body) : undefined });
       const data = await res.json().catch(() => null);
       if (data && data.token) this.token = data.token;
       return { status: res.status, data };
@@ -65,6 +66,7 @@ const ok = (c, m) => { assert.ok(c, m); passed++; console.log('  ✓', m); };
   r = await a.req('PUT', 'save', { save: cheat2, rev: 1 });
   ok(r.status === 422, `objet impossible refusé (${r.data.reasons[0]})`);
 
+  ok((await a.req('PUT', 'save', { save: s1, rev: 1 }, { 'X-Lancelot-Client': 'desktop/1.2.0' })).status === 426, 'ancienne version du jeu refusée (boucle d\'Ascension)');
   console.log('Progression (horloge reculée de 2 h)');
   for (const n of ['arthur', 'gauvain']) await patchUser(n, u => { if (u.summary) u.summary.savedAt -= 2 * 3600e3; u.baseline.savedAt -= 2 * 3600e3; u.lastSaveAt = 0; });
   const big1 = makeSave('mage', 900), big2 = makeSave('paladin', 900);

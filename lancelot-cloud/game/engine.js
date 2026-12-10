@@ -1159,7 +1159,9 @@ const Engine = (() => {
   }
 
   // ------------------------------------------------------------------ ascension
-  function soulsPreview() { return S.maxG > 40 ? BAL.souls(S.maxG) : 0; }
+  // Souls reward only the ground conquered during this run: a head start (talent « Départ éclair ») gives nothing by itself,
+  // otherwise starting at zone 6+ would allow ascending again and again for free.
+  function soulsPreview() { return S.maxG > 40 ? Math.max(0, BAL.souls(S.maxG) - BAL.souls(S.runStart || 1)) : 0; }
   function ascend(newCls) {
     const gain = soulsPreview(); if (gain <= 0) return false;
     S.souls += gain; S.ascensions++;
@@ -1170,7 +1172,7 @@ const Engine = (() => {
     S.skills[CLASSES[cls].skills[0].id] = 1;
     if (tal('treasure')) S.gold = Math.floor(1000 * Math.pow(4, tal('treasure')));
     const startZ = Math.min(tal('head'), Math.floor((S.bestG - 1) / 10));
-    S.g = S.maxG = startZ * 10 + 1;
+    S.g = S.maxG = S.runStart = startZ * 10 + 1;
     recompute();
     if (startZ > 0) { // catch-up gear so a later start is playable
       const w = makeItem(S.g, Math.min(4, 1 + Math.floor(tal('head') / 2)), 'weapon'); w.req = 1; S.equip.weapon = w;
@@ -1188,7 +1190,8 @@ const Engine = (() => {
   }
 
   // ------------------------------------------------------------------ init / persistence helpers
-  function load(state) { S = migrate(state); refillQuests(); recompute(); startCombat(); refreshDaily(); refreshExped(); towerSeasonFix(); return S; }
+  function load(state) { S = migrate(state);
+    if (S.runStart === undefined) S.runStart = S.ascensions > 0 ? Math.min(tal('head'), Math.floor((S.bestG - 1) / 10)) * 10 + 1 : 1; refillQuests(); recompute(); startCombat(); refreshDaily(); refreshExped(); towerSeasonFix(); return S; }
   function create(name, cls) { S = newState(name, cls); S.skills[CLASSES[cls].skills[0].id] = 1; refillQuests(); recompute(); startCombat(); refreshDaily(); refreshExped(); towerSeasonFix(); return S; }
   function serialize() { S.lastSave = now(); return JSON.stringify(S); }
 

@@ -438,7 +438,7 @@ const DATA = (() => {
     { id: 'luck', name: 'Bonne étoile', icon: [41, 11], max: 20, cost: r => Math.ceil(2 * Math.pow(1.45, r)), desc: r => `+${r * 15} % de découverte d'objets` },
     { id: 'haste', name: 'Célérité', icon: [41, 10], max: 15, cost: r => Math.ceil(3 * Math.pow(1.5, r)), desc: r => `+${r * 4} % de vitesse d'attaque` },
     { id: 'nomad', name: 'Veilleur nocturne', icon: [20, 12], max: 8, cost: r => Math.ceil(3 * Math.pow(1.6, r)), desc: r => `+${r * 2} h de progression hors ligne` },
-    { id: 'head', name: 'Départ éclair', icon: [1, 2], max: 6, cost: r => Math.ceil(5 * Math.pow(1.8, r)), desc: r => `Recommence à la zone ${r + 1} (si déjà atteinte)` },
+    { id: 'head', name: 'Départ éclair', icon: [1, 2], max: 6, cost: r => Math.ceil(5 * Math.pow(1.8, r)), desc: r => `Recommence à la zone ${r + 1} (si déjà atteinte). Les éclats ne comptent que la progression au-delà du point de départ.` },
     { id: 'mastery', name: 'Maîtrise', icon: [0, 8], max: 10, cost: r => Math.ceil(4 * Math.pow(1.6, r)), desc: r => `+${r} point(s) de compétence au départ` },
     { id: 'treasure', name: 'Trésor caché', icon: [0, 5], max: 6, cost: r => Math.ceil(6 * Math.pow(2, r)), desc: r => r ? `Commence avec ${(1000 * Math.pow(4, r)).toLocaleString('fr-FR')} or` : 'Commence avec de l\'or' },
   ];
@@ -690,6 +690,7 @@ const DATA = (() => {
 
   // ================================================================== v1.2 — changelog, cosmetic shop
   const CHANGELOG = [
+    { v: '1.2.1', date: 'décembre 2026', items: ['Correctif : « Départ éclair » ne permet plus d\'enchaîner les Ascensions sans rien faire. Les éclats d\'âme ne récompensent que la progression au-delà du point de départ.'] },
     { v: '1.2.0', date: 'décembre 2026', items: [
       'Mise à jour automatique : le jeu se met à jour tout seul au lancement.',
       'Guide du héros complet : comment obtenir chaque ressource, chaque système expliqué.',

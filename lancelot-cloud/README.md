@@ -62,6 +62,15 @@ Les quotas exacts sont affichés dans le tableau de bord Upstash (onglet *Usage*
 - Chat global : 100 derniers messages, 140 caractères, 1 message / 3 s, filtre de grossièretés, niveau 5 minimum. La lecture ne coûte qu'une commande Redis quand rien n'a changé.
 - Classement de la Tour infinie par saison.
 
+## Réglages du serveur (variables d'environnement Vercel)
+
+| Variable | Valeurs | Effet |
+|---|---|---|
+| `ANTICHEAT` | `light` (défaut), `off`, `strict` | `light` : seuls les objets et statistiques impossibles sont refusés. `off` : aucune vérification. `strict` : vérifie aussi le rythme de progression (trop de faux positifs). |
+| `MIN_CLIENT` | `1.2.1` (défaut) | Version minimale du jeu autorisée à envoyer des sauvegardes. |
+
+`/api/health` affiche le mode actif.
+
 ## Sécurité
 
 - Mots de passe hachés avec scrypt. Les sessions sont stockées sous forme d'empreinte SHA-256 et expirent après 30 jours.

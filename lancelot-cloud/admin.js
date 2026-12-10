@@ -19,6 +19,7 @@ async function allUsers() { const n = +(await r('GET', 'seq:user')) || 0; if (!n
     case 'unflag': { const u = await find(args[0]); u.flagged = false; u.hardFlag = false; u.strikes = 0; await save(u); console.log('Signalement levé.'); break; }
     case 'why': { const u = await find(args[0]); const lr = u.lastRejection; console.log(`${u.name} : ${u.flagged ? 'SIGNALÉ (masqué des classements)' : 'visible'} · ${u.strikes || 0} refus comptés`); console.log(lr ? `Dernier refus le ${new Date(lr.at).toLocaleString('fr-FR')} :\n - ${lr.reasons.join('\n - ')}` : 'Aucun refus enregistré.'); break; }
     case 'reset-password': { const u = await find(args[0]); const e = auth.validateCredentials(u.name, args[1]); if (e) { console.error(e); process.exit(1); } u.pass = auth.hashPassword(args[1]); await save(u); console.log('Mot de passe changé.'); break; }
+    case 'unflag-all': { let n = 0; for (const u of await allUsers()) if (u.flagged || u.strikes || u.lastRejection) { u.flagged = false; u.hardFlag = false; u.strikes = 0; delete u.lastRejection; await save(u); n++; } console.log(`${n} compte(s) remis à zéro.`); break; }
     case 'mute': { const u = await find(args[0]); u.muted = true; await save(u); console.log('Muet dans le chat.'); break; }
     case 'unmute': { const u = await find(args[0]); u.muted = false; await save(u); console.log('Peut de nouveau écrire.'); break; }
     case 'chat-clear': await r('DEL', 'chat'); console.log('Chat vidé.'); break;
@@ -30,6 +31,7 @@ async function allUsers() { const n = +(await r('GET', 'seq:user')) || 0; if (!n
   node admin.js ban|unban|unflag <pseudo>
   node admin.js reset-password <pseudo> <nouveau-mdp>
   node admin.js give-gems <pseudo> <n> [message]
+  node admin.js unflag-all              (lève tous les signalements)
   node admin.js mute|unmute <pseudo>   ·   node admin.js chat-clear
   node admin.js delete <pseudo>`);
   }

@@ -13,6 +13,11 @@ const arena = require('../lib/arena.js');
 const CFG = {
   sessionDays: 30, arenaTicketsPerDay: 10, worldBossCycleHours: 6, maxAccountsPerIpPerDay: 5,
   minSaveIntervalSec: 20, saveMaxBytes: 1500000, dev: process.env.LANCELOT_DEV === '1',
+  // Anti-cheat mode (Vercel env var ANTICHEAT): 'light' (default) = only impossible items/stats are refused,
+  // 'off' = nothing is checked, 'strict' = also checks the pace of progression (old behaviour, too many false positives).
+  antiCheat: ['off', 'light', 'strict'].includes(process.env.ANTICHEAT) ? process.env.ANTICHEAT : 'light',
+  // Oldest game version allowed to upload saves (env var MIN_CLIENT): older ones still contain the Ascension loop.
+  minClient: process.env.MIN_CLIENT || '1.2.1',
 };
 const DAY = 86400;
 class HttpError extends Error { constructor(status, msg, extra) { super(msg); this.status = status; this.extra = extra; } }
@@ -181,7 +186,7 @@ const route = (m, p, fn) => { routes[`${m} ${p}`] = fn; };
 
 route('GET', 'health', async () => {
   const [season, players] = await pipe([['GET', 'season:cur'], ['GET', 'seq:user']]);
-  return { ok: true, game: 'lancelot', api: 1, season: season || seasonId(), players: +players || 0 };
+  return { ok: true, game: 'lancelot', api: 1, season: season || seasonId(), players: +players || 0, antiCheat: CFG.antiCheat, minClient: CFG.minClient };
 });
 
 route('POST', 'register', async (req, body) => {
@@ -238,7 +243,11 @@ route('GET', 'save', async req => {
   return { save: json(await r('GET', `save:${u.id}`)), rev: u.saveRev, savedAt: u.summary ? u.summary.savedAt : 0, serverNow: Date.now() };
 });
 
+const vNum = v => String(v || '').split('.').map(n => parseInt(n, 10) || 0).reduce((a, n) => a * 1000 + n, 0);
+function clientVersion(req) { const m = /^desktop\/(\d+\.\d+\.\d+)/.exec(req.headers['x-lancelot-client'] || ''); return m ? m[1] : ''; }
 async function putSave(req, body) {
+  const cv = clientVersion(req);
+  if (cv && vNum(cv) < vNum(CFG.minClient)) throw new HttpError(426, `Mise à jour du jeu requise (version ${CFG.minClient} ou plus récente). Relancez le jeu ou installez la dernière version.`);
   const u = await requireUser(req);
   const now = Date.now();
   if (!body.force && now - (u.lastSaveAt || 0) < CFG.minSaveIntervalSec * 1000) throw new HttpError(429, 'Synchronisation trop fréquente.');
@@ -246,7 +255,8 @@ async function putSave(req, body) {
   const save = body.save;
   const grants = +(await r('GET', `grants:${u.id}`)) || 0;
   const prev = u.summary || u.baseline || game.baselineSummary(u.createdAt);
-  const reasons = game.validate(save, prev, { now: CFG.dev ? now + 1e9 : now, gemGrants: grants });
+  const all = CFG.antiCheat === 'off' ? Object.assign([], { hard: [] }) : game.validate(save, prev, { now: CFG.dev ? now + 1e9 : now, gemGrants: grants });
+  const reasons = CFG.antiCheat === 'strict' ? all : Object.assign(all.hard.slice(), { hard: all.hard });
   if (reasons.length) {
     // Only impossible items/stats count as strikes, at most one per hour; rate-only refusals just wait for time to pass.
     if (reasons.hard.length && now - (u.lastStrikeAt || 0) > 3600e3) {
